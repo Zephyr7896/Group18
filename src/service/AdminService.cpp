@@ -16,6 +16,10 @@ std::vector<LogEntry> AdminService::recentLogs(std::size_t limit) const {
     return log_.query("", "", limit);
 }
 
+std::vector<LogEntry> AdminService::searchLogs(const LogFilter& filter) const {
+    return log_.search(filter);
+}
+
 bool AdminService::clearLogs(const std::string& adminId, std::string& error) {
     if (!log_.clear(error)) return false;
     log_.log(adminId, "admin", "清空日志", "成功");

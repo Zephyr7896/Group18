@@ -1,9 +1,9 @@
-# id|passwordHash|name|role|enabled
-S2026001|c268100e6e2e3784d7711591b8e5383c|张三|student|1
-S2026002|6fd19615d21577b9f228f58d2610f351|李四|student|1
-S2026003|7f0a7f0f7371f8661e5c68936e0037fe|王五|student|1
-S2026004|4b47656ffe20585380d5ef857fac1aeb|赵六|student|1
-S2026005|fea0274fb9028e70c1ec1fd136499928|孙七|student|1
-T001|0bc6eedd222ce08ac36b0d1cbc088b42|李明|teacher|1
-T002|fa64b8e5e7d632e3c51d6922643f7abb|王芳|teacher|1
-admin|479b5ba2f72fb65bdd78ec9335e0cdf3|系统管理员|admin|1
+# id|passwordHash|name|role|enabled|failedAttempts|locked
+S2026001|c268100e6e2e3784d7711591b8e5383c|张三|student|1|0|0
+S2026002|6fd19615d21577b9f228f58d2610f351|李四|student|1|0|0
+S2026003|7f0a7f0f7371f8661e5c68936e0037fe|王五|student|1|0|0
+S2026004|4b47656ffe20585380d5ef857fac1aeb|赵六|student|1|0|0
+S2026005|fea0274fb9028e70c1ec1fd136499928|孙七|student|1|0|0
+T001|0bc6eedd222ce08ac36b0d1cbc088b42|李明|teacher|1|0|0
+T002|fa64b8e5e7d632e3c51d6922643f7abb|王芳|teacher|1|0|0
+admin|479b5ba2f72fb65bdd78ec9335e0cdf3|系统管理员|admin|1|0|0

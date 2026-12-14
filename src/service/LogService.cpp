@@ -47,26 +47,9 @@ std::vector<std::string> split(const std::string& line) {
     return fields;
 }
 
-} // namespace
-
-LogService::LogService(std::filesystem::path logFile) : logFile_(std::move(logFile)) {}
-
-bool LogService::log(const std::string& userId, const std::string& role,
-                     const std::string& action, const std::string& detail) {
-    std::error_code ec;
-    std::filesystem::create_directories(logFile_.parent_path(), ec);
-    if (ec) return false;
-
-    std::ofstream out(logFile_, std::ios::binary | std::ios::app);
-    if (!out) return false;
-    out << currentTimestamp() << '|' << sanitizeField(userId) << '|' << sanitizeField(role) << '|'
-        << sanitizeField(action) << '|' << sanitizeField(detail) << '\n';
-    return static_cast<bool>(out);
-}
-
-std::vector<LogEntry> LogService::readAll() const {
+std::vector<LogEntry> readEntries(const std::filesystem::path& file) {
     std::vector<LogEntry> entries;
-    std::ifstream in(logFile_);
+    std::ifstream in(file);
     if (!in) return entries;
 
     std::string line;
@@ -80,21 +63,87 @@ std::vector<LogEntry> LogService::readAll() const {
     return entries;
 }
 
+std::string normalizeStart(std::string time) {
+    if (time.size() == 10) time += " 00:00:00";
+    return time;
+}
+
+std::string normalizeEnd(std::string time) {
+    if (time.size() == 10) time += " 23:59:59";
+    return time;
+}
+
+std::vector<LogEntry> filterEntries(const std::vector<LogEntry>& entries, const LogFilter& filter) {
+    const std::string start = normalizeStart(filter.startTime);
+    const std::string end = normalizeEnd(filter.endTime);
+    std::vector<LogEntry> result;
+    for (const auto& entry : entries) {
+        if (!filter.userId.empty() && entry.userId != filter.userId) continue;
+        if (!filter.role.empty() && entry.role != filter.role) continue;
+        if (!filter.action.empty() && entry.action != filter.action) continue;
+        if (!start.empty() && entry.time < start) continue;
+        if (!end.empty() && entry.time > end) continue;
+        result.push_back(entry);
+    }
+    if (filter.limit > 0 && result.size() > filter.limit) {
+        result.erase(result.begin(),
+                     result.end() - static_cast<std::ptrdiff_t>(filter.limit));
+    }
+    std::reverse(result.begin(), result.end());
+    return result;
+}
+
+bool appendEntry(const std::filesystem::path& file, const LogEntry& entry) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    if (ec) return false;
+    std::ofstream out(file, std::ios::binary | std::ios::app);
+    if (!out) return false;
+    out << entry.time << '|' << entry.userId << '|' << entry.role << '|'
+        << entry.action << '|' << entry.detail << '\n';
+    return static_cast<bool>(out);
+}
+
+} // namespace
+
+LogService::LogService(std::filesystem::path logFile)
+    : logFile_(std::move(logFile)),
+      loginLogFile_(logFile_.parent_path() / "login_logs.txt") {}
+
+bool LogService::log(const std::string& userId, const std::string& role,
+                     const std::string& action, const std::string& detail) {
+    const LogEntry entry{currentTimestamp(), sanitizeField(userId), sanitizeField(role),
+                         sanitizeField(action), sanitizeField(detail)};
+    bool ok = appendEntry(logFile_, entry);
+    if (action == "登录") {
+        // 登录记录与操作日志分开保存，管理员清空操作日志不会影响学生查看登录记录。
+        ok = appendEntry(loginLogFile_, entry) && ok;
+    }
+    return ok;
+}
+
+std::vector<LogEntry> LogService::readAll() const {
+    return readEntries(logFile_);
+}
+
 std::vector<LogEntry> LogService::query(const std::string& userId, const std::string& action,
                                          std::size_t limit) const {
-    std::vector<LogEntry> filtered;
-    for (const auto& entry : readAll()) {
-        if (!userId.empty() && entry.userId != userId) continue;
-        if (!action.empty() && entry.action != action) continue;
-        filtered.push_back(entry);
-    }
+    LogFilter filter;
+    filter.userId = userId;
+    filter.action = action;
+    filter.limit = limit;
+    return search(filter);
+}
 
-    if (limit > 0 && filtered.size() > limit) {
-        filtered.erase(filtered.begin(),
-                       filtered.end() - static_cast<std::ptrdiff_t>(limit));
-    }
-    std::reverse(filtered.begin(), filtered.end());
-    return filtered;
+std::vector<LogEntry> LogService::search(const LogFilter& filter) const {
+    return filterEntries(readAll(), filter);
+}
+
+std::vector<LogEntry> LogService::loginHistory(const std::string& userId, std::size_t limit) const {
+    LogFilter filter;
+    filter.userId = userId;
+    filter.limit = limit;
+    return filterEntries(readEntries(loginLogFile_), filter);
 }
 
 bool LogService::clear(std::string& error) {

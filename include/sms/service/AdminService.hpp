@@ -17,6 +17,7 @@ public:
 
     std::vector<User> listUsers() const;
     std::vector<LogEntry> recentLogs(std::size_t limit = 50) const;
+    std::vector<LogEntry> searchLogs(const LogFilter& filter) const;
     bool clearLogs(const std::string& adminId, std::string& error);
 
 private:

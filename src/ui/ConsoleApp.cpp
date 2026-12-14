@@ -73,7 +73,7 @@ void ConsoleApp::runStudentMenu(const User& user) {
                   << "2. 查看成绩、总分、平均分与绩点\n"
                   << "3. 查看班级与单科排名 [待实现]\n"
                   << "4. 查看登录记录\n"
-                  << "5. 导出个人成绩报表 [待实现]\n"
+                  << "5. 导出个人成绩报表\n"
                   << "6. 修改登录密码\n"
                   << "0. 退出登录\n";
         const int choice = readChoice();
@@ -125,7 +125,7 @@ void ConsoleApp::runStudentMenu(const User& user) {
             printLoginHistory(user.id());
             break;
         case 5:
-            std::cout << "TODO：个人成绩报表导出将在后续迭代实现。\n";
+            handleStudentExport(user);
             break;
         case 6:
             changePassword(user);
@@ -148,8 +148,9 @@ void ConsoleApp::runTeacherMenu(const User& user) {
                   << "4. 录入或修改成绩\n"
                   << "5. 编辑本班学生信息 [待实现]\n"
                   << "6. 班级统计、排名与图表 [待实现]\n"
-                  << "7. 导出班级数据 [待实现]\n"
-                  << "8. 修改登录密码\n"
+                  << "7. 导出班级数据\n"
+                  << "8. 批量导入本班成绩\n"
+                  << "9. 修改登录密码\n"
                   << "0. 退出登录\n";
         const int choice = readChoice();
         if (choice == -1) return;
@@ -223,9 +224,12 @@ void ConsoleApp::runTeacherMenu(const User& user) {
             std::cout << "TODO：班级统计、排名与图表将在后续迭代实现。\n";
             break;
         case 7:
-            std::cout << "TODO：班级数据导出将在后续迭代实现。\n";
+            handleTeacherExport(user);
             break;
         case 8:
+            handleTeacherImport(user);
+            break;
+        case 9:
             changePassword(user);
             break;
         case 0:
@@ -243,10 +247,10 @@ void ConsoleApp::runAdminMenu(const User& user) {
                   << "1. 查看全部账号\n"
                   << "2. 新增/删除/禁用账号、重置密码 [待实现]\n"
                   << "3. 数据概览\n"
-                  << "4. 查看最近操作日志\n"
+                  << "4. 查看/检索/导出操作日志\n"
                   << "5. 清空操作日志\n"
-                  << "6. 备份数据\n"
-                  << "7. 批量导入/导出 [待实现]\n"
+                  << "6. 备份/恢复数据\n"
+                  << "7. 批量导入/导出\n"
                   << "8. 数据可视化统计 [待实现]\n"
                   << "9. 修改登录密码\n"
                   << "0. 退出登录\n";
@@ -279,19 +283,9 @@ void ConsoleApp::runAdminMenu(const User& user) {
                       << "，课程：" << store_.courses().size()
                       << "，成绩记录：" << store_.grades().size() << '\n';
             break;
-        case 4: {
-            const auto logs = adminService_.recentLogs(50);
-            if (logs.empty()) {
-                std::cout << "暂无操作日志。\n";
-                break;
-            }
-            std::cout << "时间 | 账号 | 身份 | 操作 | 详情\n";
-            for (const auto& entry : logs) {
-                std::cout << entry.time << " | " << entry.userId << " | " << entry.role
-                          << " | " << entry.action << " | " << entry.detail << '\n';
-            }
+        case 4:
+            runLogMenu(user);
             break;
-        }
         case 5: {
             std::string answer;
             if (!readLine("确认清空操作日志？(y/N)：", answer)) return;
@@ -307,20 +301,11 @@ void ConsoleApp::runAdminMenu(const User& user) {
             }
             break;
         }
-        case 6: {
-            std::string targetText;
-            if (!readLine("备份目录（默认 backup）：", targetText)) return;
-            if (targetText.empty()) targetText = "backup";
-            std::string error;
-            if (reportService_.backupData(user.id(), std::filesystem::path(targetText), error)) {
-                std::cout << "备份完成：" << targetText << '\n';
-            } else {
-                std::cout << "备份失败：" << error << '\n';
-            }
+        case 6:
+            runBackupMenu(user);
             break;
-        }
         case 7:
-            std::cout << "TODO：批量 TXT 导入导出将在后续迭代实现。\n";
+            runBatchImportExportMenu(user);
             break;
         case 8:
             std::cout << "TODO：成绩分布图、分数段统计将在后续迭代实现。\n";
@@ -328,6 +313,285 @@ void ConsoleApp::runAdminMenu(const User& user) {
         case 9:
             changePassword(user);
             break;
+        case 0:
+            return;
+        default:
+            std::cout << "无效选项。\n";
+            break;
+        }
+    }
+}
+
+void ConsoleApp::printLogEntries(const std::vector<LogEntry>& entries) const {
+    if (entries.empty()) {
+        std::cout << "暂无操作日志。\n";
+        return;
+    }
+    std::cout << "时间 | 账号 | 身份 | 操作 | 详情\n";
+    for (const auto& entry : entries) {
+        std::cout << entry.time << " | " << entry.userId << " | " << entry.role << " | "
+                  << entry.action << " | " << entry.detail << '\n';
+    }
+}
+
+void ConsoleApp::handleStudentExport(const User& user) {
+    std::string courseId;
+    if (!readLine("课程编号（留空导出全部成绩）：", courseId)) return;
+    std::string outputText;
+    if (!readLine("导出目录（默认 exports）：", outputText)) return;
+    if (outputText.empty()) outputText = "exports";
+
+    std::filesystem::path written;
+    std::string error;
+    if (reportService_.exportStudentReport(user.id(), courseId, std::filesystem::u8path(outputText),
+                                           user.id(), written, error)) {
+        std::cout << "导出成功：" << written.u8string() << '\n';
+    } else {
+        std::cout << "导出失败：" << error << '\n';
+    }
+}
+
+void ConsoleApp::handleTeacherExport(const User& user) {
+    const Teacher* teacher = store_.findTeacher(user.id());
+    if (!teacher) {
+        std::cout << "未找到教师档案。\n";
+        return;
+    }
+    std::string outputText;
+    if (!readLine("导出目录（默认 exports）：", outputText)) return;
+    if (outputText.empty()) outputText = "exports";
+
+    std::vector<std::filesystem::path> files;
+    std::string error;
+    if (reportService_.exportClassReports(teacher->managedClassId(),
+                                          std::filesystem::u8path(outputText), user.id(), files, error)) {
+        std::cout << "导出成功：\n";
+        for (const auto& file : files) std::cout << "  " << file.u8string() << '\n';
+    } else {
+        std::cout << "导出失败：" << error << '\n';
+    }
+}
+
+void ConsoleApp::handleTeacherImport(const User& user) {
+    const Teacher* teacher = store_.findTeacher(user.id());
+    if (!teacher) {
+        std::cout << "未找到教师档案。\n";
+        return;
+    }
+    std::string inputText;
+    if (!readLine("成绩导入文件路径：", inputText)) return;
+
+    std::size_t count = 0;
+    std::string error;
+    if (reportService_.importGrades(std::filesystem::u8path(inputText), teacher->managedClassId(),
+                                    user.id(), count, error)) {
+        std::cout << "批量导入成功，共导入 " << count << " 条成绩。\n";
+    } else {
+        std::cout << "批量导入失败：" << error << '\n';
+    }
+}
+
+void ConsoleApp::runLogMenu(const User& user) {
+    while (true) {
+        std::cout << "\n--- 操作日志 ---\n"
+                  << "1. 查看最近 50 条\n"
+                  << "2. 按条件检索\n"
+                  << "3. 导出全部日志\n"
+                  << "0. 返回\n";
+        const int choice = readChoice();
+        if (choice == -1) return;
+        if (choice == -2) {
+            std::cout << "请输入数字选项。\n";
+            continue;
+        }
+
+        switch (choice) {
+        case 1:
+            printLogEntries(adminService_.recentLogs(50));
+            break;
+        case 2: {
+            std::string userId;
+            std::string role;
+            std::string action;
+            std::string start;
+            std::string end;
+            if (!readLine("账号（留空不限）：", userId)) return;
+            if (!readLine("身份（学生/教师/管理员，留空不限）：", role)) return;
+            if (role == "学生") role = "student";
+            else if (role == "教师") role = "teacher";
+            else if (role == "管理员" || role == "超级管理员") role = "admin";
+            if (!readLine("操作（留空不限）：", action)) return;
+            if (!readLine("开始时间（YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS，留空不限）：", start)) return;
+            if (!readLine("结束时间（同上，留空不限）：", end)) return;
+
+            LogFilter filter;
+            filter.userId = userId;
+            filter.role = role;
+            filter.action = action;
+            filter.startTime = start;
+            filter.endTime = end;
+            filter.limit = 200;
+            printLogEntries(adminService_.searchLogs(filter));
+            break;
+        }
+        case 3: {
+            std::string outputText;
+            if (!readLine("导出目录（默认 exports）：", outputText)) return;
+            if (outputText.empty()) outputText = "exports";
+            std::filesystem::path written;
+            std::string error;
+            if (reportService_.exportLogs(std::filesystem::u8path(outputText), LogFilter{},
+                                          user.id(), written, error)) {
+                std::cout << "导出成功：" << written.u8string() << '\n';
+            } else {
+                std::cout << "导出失败：" << error << '\n';
+            }
+            break;
+        }
+        case 0:
+            return;
+        default:
+            std::cout << "无效选项。\n";
+            break;
+        }
+    }
+}
+
+void ConsoleApp::runBackupMenu(const User& user) {
+    while (true) {
+        std::cout << "\n--- 备份/恢复 ---\n"
+                  << "1. 备份数据\n"
+                  << "2. 恢复数据\n"
+                  << "0. 返回\n";
+        const int choice = readChoice();
+        if (choice == -1) return;
+        if (choice == -2) {
+            std::cout << "请输入数字选项。\n";
+            continue;
+        }
+
+        switch (choice) {
+        case 1: {
+            std::string targetText;
+            if (!readLine("备份目录（默认 backup）：", targetText)) return;
+            if (targetText.empty()) targetText = "backup";
+            std::string error;
+            if (reportService_.backupData(user.id(), std::filesystem::u8path(targetText), error)) {
+                std::cout << "备份完成：" << std::filesystem::u8path(targetText).u8string() << '\n';
+            } else {
+                std::cout << "备份失败：" << error << '\n';
+            }
+            break;
+        }
+        case 2: {
+            std::string sourceText;
+            if (!readLine("备份目录：", sourceText)) return;
+            if (sourceText.empty()) {
+                std::cout << "备份目录不能为空。\n";
+                break;
+            }
+            std::string answer;
+            if (!readLine("确认从该目录恢复？当前数据会被覆盖 (y/N)：", answer)) return;
+            if (answer != "y" && answer != "Y") {
+                std::cout << "已取消。\n";
+                break;
+            }
+            std::string error;
+            if (reportService_.restoreData(user.id(), std::filesystem::u8path(sourceText), error)) {
+                std::cout << "恢复完成。\n";
+            } else {
+                std::cout << "恢复失败：" << error << '\n';
+            }
+            break;
+        }
+        case 0:
+            return;
+        default:
+            std::cout << "无效选项。\n";
+            break;
+        }
+    }
+}
+
+void ConsoleApp::runBatchImportExportMenu(const User& user) {
+    while (true) {
+        std::cout << "\n--- 批量导入/导出 ---\n"
+                  << "1. 批量导入成绩（TXT）\n"
+                  << "2. 导出班级四类报表\n"
+                  << "3. 导出操作日志（TXT）\n"
+                  << "0. 返回\n";
+        const int choice = readChoice();
+        if (choice == -1) return;
+        if (choice == -2) {
+            std::cout << "请输入数字选项。\n";
+            continue;
+        }
+
+        switch (choice) {
+        case 1: {
+            std::string inputText;
+            std::string classId;
+            if (!readLine("成绩导入文件路径：", inputText)) return;
+            if (!readLine("班级编号（留空表示全部学生）：", classId)) return;
+            std::size_t count = 0;
+            std::string error;
+            if (reportService_.importGrades(std::filesystem::u8path(inputText), classId,
+                                            user.id(), count, error)) {
+                std::cout << "批量导入成功，共导入 " << count << " 条成绩。\n";
+            } else {
+                std::cout << "批量导入失败：" << error << '\n';
+            }
+            break;
+        }
+        case 2: {
+            std::string classId;
+            std::string outputText;
+            if (!readLine("班级编号（留空导出全部班级）：", classId)) return;
+            if (!readLine("导出目录（默认 exports）：", outputText)) return;
+            if (outputText.empty()) outputText = "exports";
+
+            std::vector<std::filesystem::path> allFiles;
+            std::vector<std::string> errors;
+            if (classId.empty()) {
+                for (const auto& entry : store_.classes()) {
+                    std::vector<std::filesystem::path> files;
+                    std::string error;
+                    if (reportService_.exportClassReports(entry.first, std::filesystem::u8path(outputText),
+                                                          user.id(), files, error)) {
+                        allFiles.insert(allFiles.end(), files.begin(), files.end());
+                    } else {
+                        errors.push_back("班级 " + entry.first + "：" + error);
+                    }
+                }
+            } else {
+                std::vector<std::filesystem::path> files;
+                std::string error;
+                if (reportService_.exportClassReports(classId, std::filesystem::u8path(outputText),
+                                                      user.id(), files, error)) {
+                    allFiles = files;
+                } else {
+                    errors.push_back(error);
+                }
+            }
+            for (const auto& file : allFiles) std::cout << "  " << file.u8string() << '\n';
+            for (const auto& message : errors) std::cout << "导出失败：" << message << '\n';
+            if (allFiles.empty() && errors.empty()) std::cout << "没有可导出的班级。\n";
+            break;
+        }
+        case 3: {
+            std::string outputText;
+            if (!readLine("导出目录（默认 exports）：", outputText)) return;
+            if (outputText.empty()) outputText = "exports";
+            std::filesystem::path written;
+            std::string error;
+            if (reportService_.exportLogs(std::filesystem::u8path(outputText), LogFilter{},
+                                          user.id(), written, error)) {
+                std::cout << "导出成功：" << written.u8string() << '\n';
+            } else {
+                std::cout << "导出失败：" << error << '\n';
+            }
+            break;
+        }
         case 0:
             return;
         default:

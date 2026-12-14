@@ -3,6 +3,7 @@
 #include "sms/PasswordHasher.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -25,22 +26,78 @@ std::vector<std::string> split(const std::string& line, char delimiter) {
     while (true) {
         const std::size_t pos = line.find(delimiter, start);
         if (pos == std::string::npos) {
-            fields.push_back(line.substr(start));
+            fields.push_back(trim(line.substr(start)));
             break;
         }
-        fields.push_back(line.substr(start, pos - start));
+        fields.push_back(trim(line.substr(start, pos - start)));
         start = pos + 1;
     }
     return fields;
 }
 
-bool parseDouble(const std::string& text, double& value) {
-    try {
-        value = std::stod(text);
+bool parseBool(const std::string& text, bool& value) {
+    std::string lower = text;
+    for (char& ch : lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    if (lower == "1" || lower == "true") {
+        value = true;
         return true;
+    }
+    if (lower == "0" || lower == "false") {
+        value = false;
+        return true;
+    }
+    return false;
+}
+
+bool parseRole(const std::string& text, Role& role) {
+    if (text == "student") {
+        role = Role::Student;
+        return true;
+    }
+    if (text == "teacher") {
+        role = Role::Teacher;
+        return true;
+    }
+    if (text == "admin") {
+        role = Role::Admin;
+        return true;
+    }
+    return false;
+}
+
+bool parseIntStrict(const std::string& text, int& value) {
+    try {
+        std::size_t consumed = 0;
+        value = std::stoi(text, &consumed);
+        return consumed == text.size();
     } catch (const std::exception&) {
         return false;
     }
+}
+
+bool parseDoubleStrict(const std::string& text, double& value) {
+    try {
+        std::size_t consumed = 0;
+        value = std::stod(text, &consumed);
+        return consumed == text.size() && std::isfinite(value);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+std::string lineLabel(const char* file, const std::map<std::string, std::size_t>& lines,
+                      const std::string& id) {
+    const auto it = lines.find(id);
+    if (it != lines.end()) {
+        return std::string(file) + " 第 " + std::to_string(it->second) + " 行";
+    }
+    return file;
+}
+
+std::string lineLabel(const char* file, std::size_t line) {
+    return std::string(file) + " 第 " + std::to_string(line) + " 行";
 }
 
 } // namespace
@@ -55,16 +112,150 @@ bool DataStore::loadOrCreate(std::string& error) {
         return false;
     }
 
-    if (!std::filesystem::exists(dataDir_ / "users.txt", ec)) {
+    const bool hasUsers = std::filesystem::exists(dataDir_ / "users.txt", ec);
+    if (ec) {
+        error = "无法检查数据文件 users.txt：" + ec.message();
+        return false;
+    }
+    if (!hasUsers) {
         seedDemoData();
         if (!save(error)) return false;
     }
 
-    return loadUsers(error) && loadStudents(error) && loadTeachers(error)
-           && loadClasses(error) && loadCourses(error) && loadGrades(error);
+    return load(error);
+}
+
+bool DataStore::load(std::string& error) {
+    users_.clear();
+    students_.clear();
+    teachers_.clear();
+    classes_.clear();
+    courses_.clear();
+    grades_.clear();
+    userLines_.clear();
+    studentLines_.clear();
+    teacherLines_.clear();
+    classLines_.clear();
+    courseLines_.clear();
+    gradeLines_.clear();
+
+    if (!loadUsers(error) || !loadStudents(error) || !loadTeachers(error)
+        || !loadClasses(error) || !loadCourses(error) || !loadGrades(error)) {
+        return false;
+    }
+    return validate(error);
+}
+
+bool DataStore::validate(std::string& error) const {
+    // 班级与班主任必须是双向一致的关系。
+    for (const auto& [id, teacher] : teachers_) {
+        const auto classIt = classes_.find(teacher.managedClassId());
+        if (classIt == classes_.end()) {
+            error = lineLabel("teachers.txt", teacherLines_, id) + "：教师 " + id
+                    + " 管理的班级 " + teacher.managedClassId() + " 不存在";
+            return false;
+        }
+        if (classIt->second.headTeacherId != id) {
+            error = lineLabel("teachers.txt", teacherLines_, id) + "：班级 " + teacher.managedClassId()
+                    + " 的班主任是 " + classIt->second.headTeacherId + "，与教师管理关系不一致";
+            return false;
+        }
+    }
+    for (const auto& [id, item] : classes_) {
+        const auto teacherIt = teachers_.find(item.headTeacherId);
+        if (teacherIt == teachers_.end()) {
+            error = lineLabel("classes.txt", classLines_, id) + "：班级 " + id + " 的班主任 "
+                    + item.headTeacherId + " 不存在";
+            return false;
+        }
+        if (teacherIt->second.managedClassId() != id) {
+            error = lineLabel("classes.txt", classLines_, id) + "：班主任 " + item.headTeacherId
+                    + " 管理的班级不是 " + id;
+            return false;
+        }
+    }
+
+    for (const auto& [id, student] : students_) {
+        if (!classes_.count(student.classId())) {
+            error = lineLabel("students.txt", studentLines_, id) + "：学生 " + id + " 的班级 "
+                    + student.classId() + " 不存在";
+            return false;
+        }
+    }
+
+    // 学生/教师档案必须与账号一一对应，账号角色必须匹配。
+    for (const auto& [id, student] : students_) {
+        const auto it = users_.find(id);
+        if (it == users_.end() || it->second.role() != Role::Student) {
+            error = lineLabel("students.txt", studentLines_, id) + "：学生 " + id
+                    + " 缺少对应学生账号或账号角色不符";
+            return false;
+        }
+    }
+    for (const auto& [id, teacher] : teachers_) {
+        const auto it = users_.find(id);
+        if (it == users_.end() || it->second.role() != Role::Teacher) {
+            error = lineLabel("teachers.txt", teacherLines_, id) + "：教师 " + id
+                    + " 缺少对应教师账号或账号角色不符";
+            return false;
+        }
+    }
+    for (const auto& [id, user] : users_) {
+        if (user.failedAttempts() < 0) {
+            error = lineLabel("users.txt", userLines_, id) + "：账号 " + id + " 的失败登录次数不能为负数";
+            return false;
+        }
+        if (user.role() == Role::Student && !students_.count(id)) {
+            error = lineLabel("users.txt", userLines_, id) + "：学生账号 " + id + " 缺少学生档案";
+            return false;
+        }
+        if (user.role() == Role::Teacher && !teachers_.count(id)) {
+            error = lineLabel("users.txt", userLines_, id) + "：教师账号 " + id + " 缺少教师档案";
+            return false;
+        }
+    }
+
+    for (const auto& [id, course] : courses_) {
+        if (!(course.credit > 0.0)) {
+            error = lineLabel("courses.txt", courseLines_, id) + "：课程 " + id + " 的学分必须大于 0";
+            return false;
+        }
+    }
+
+    std::map<std::pair<std::string, std::string>, std::size_t> seenGrades;
+    for (std::size_t i = 0; i < grades_.size(); ++i) {
+        const auto& grade = grades_[i];
+        const std::string where = i < gradeLines_.size() ? lineLabel("grades.txt", gradeLines_[i])
+                                                         : std::string("grades.txt");
+        if (!std::isfinite(grade.score) || grade.score < 0.0 || grade.score > 100.0) {
+            error = where + "：成绩 " + grade.studentId + "/" + grade.courseId + " 不在 0～100 范围内";
+            return false;
+        }
+        if (!students_.count(grade.studentId)) {
+            error = where + "：成绩引用的学生 " + grade.studentId + " 不存在";
+            return false;
+        }
+        if (!courses_.count(grade.courseId)) {
+            error = where + "：成绩引用的课程 " + grade.courseId + " 不存在";
+            return false;
+        }
+        const auto key = std::make_pair(grade.studentId, grade.courseId);
+        const auto [it, inserted] = seenGrades.emplace(key, i);
+        if (!inserted) {
+            error = where + "：学生 " + grade.studentId + " 的课程 " + grade.courseId + " 成绩重复";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool DataStore::save(std::string& error) const {
+    std::string validationError;
+    if (!validate(validationError)) {
+        error = "数据校验失败：" + validationError;
+        return false;
+    }
+
     std::error_code ec;
     std::filesystem::create_directories(dataDir_, ec);
     if (ec) {
@@ -78,10 +269,11 @@ bool DataStore::save(std::string& error) const {
             error = "无法写入 users.txt";
             return false;
         }
-        out << "# id|passwordHash|name|role|enabled\n";
+        out << "# id|passwordHash|name|role|enabled|failedAttempts|locked\n";
         for (const auto& [id, user] : users_) {
             out << user.id() << '|' << user.passwordHash() << '|' << user.name() << '|'
-                << roleToString(user.role()) << '|' << (user.enabled() ? 1 : 0) << '\n';
+                << roleToString(user.role()) << '|' << (user.enabled() ? 1 : 0) << '|'
+                << user.failedAttempts() << '|' << (user.locked() ? 1 : 0) << '\n';
         }
         if (!out) {
             error = "写入 users.txt 失败";
@@ -184,6 +376,12 @@ void DataStore::seedDemoData() {
     classes_.clear();
     courses_.clear();
     grades_.clear();
+    userLines_.clear();
+    studentLines_.clear();
+    teacherLines_.clear();
+    classLines_.clear();
+    courseLines_.clear();
+    gradeLines_.clear();
 
     auto addUser = [this](const std::string& id, const std::string& password,
                           const std::string& name, Role role) {
@@ -246,6 +444,7 @@ bool DataStore::loadUsers(std::string& error) {
         return false;
     }
     users_.clear();
+    userLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
     while (std::getline(in, line)) {
@@ -253,17 +452,43 @@ bool DataStore::loadUsers(std::string& error) {
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
-        if (fields.size() < 5) {
-            error = "users.txt 第 " + std::to_string(lineNo) + " 行字段不足";
+        if (fields.size() != 5 && fields.size() != 7) {
+            error = "users.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
             return false;
         }
-        if (fields[0].empty() || users_.count(fields[0])) {
-            error = "users.txt 第 " + std::to_string(lineNo) + " 行 id 为空或重复";
+        if (fields[0].empty() || fields[1].empty() || fields[2].empty()) {
+            error = "users.txt 第 " + std::to_string(lineNo) + " 行 id、密码哈希或姓名为空";
             return false;
         }
-        const bool enabled = fields[4] == "1" || fields[4] == "true";
-        users_.emplace(fields[0], User(fields[0], fields[1], fields[2],
-                                       roleFromString(fields[3]), enabled));
+        if (users_.count(fields[0])) {
+            error = "users.txt 第 " + std::to_string(lineNo) + " 行账号 id 重复";
+            return false;
+        }
+        Role role = Role::Student;
+        if (!parseRole(fields[3], role)) {
+            error = "users.txt 第 " + std::to_string(lineNo) + " 行角色非法";
+            return false;
+        }
+        bool enabled = true;
+        if (!parseBool(fields[4], enabled)) {
+            error = "users.txt 第 " + std::to_string(lineNo) + " 行 enabled 不是布尔值";
+            return false;
+        }
+        int failedAttempts = 0;
+        bool locked = false;
+        if (fields.size() == 7) {
+            if (!parseIntStrict(fields[5], failedAttempts) || failedAttempts < 0) {
+                error = "users.txt 第 " + std::to_string(lineNo) + " 行失败登录次数非法";
+                return false;
+            }
+            if (!parseBool(fields[6], locked)) {
+                error = "users.txt 第 " + std::to_string(lineNo) + " 行 locked 不是布尔值";
+                return false;
+            }
+        }
+        users_.emplace(fields[0], User(fields[0], fields[1], fields[2], role, enabled,
+                                       failedAttempts, locked));
+        userLines_[fields[0]] = lineNo;
     }
     return true;
 }
@@ -275,6 +500,7 @@ bool DataStore::loadStudents(std::string& error) {
         return false;
     }
     students_.clear();
+    studentLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
     while (std::getline(in, line)) {
@@ -282,23 +508,26 @@ bool DataStore::loadStudents(std::string& error) {
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
-        if (fields.size() < 7) {
-            error = "students.txt 第 " + std::to_string(lineNo) + " 行字段不足";
+        if (fields.size() != 7) {
+            error = "students.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
+            return false;
+        }
+        if (fields[0].empty() || fields[1].empty() || fields[2].empty() || fields[4].empty()) {
+            error = "students.txt 第 " + std::to_string(lineNo) + " 行学号、姓名、性别或班级为空";
+            return false;
+        }
+        if (students_.count(fields[0])) {
+            error = "students.txt 第 " + std::to_string(lineNo) + " 行学号重复";
             return false;
         }
         int grade = 0;
-        try {
-            grade = std::stoi(fields[3]);
-        } catch (const std::exception&) {
+        if (!parseIntStrict(fields[3], grade)) {
             error = "students.txt 第 " + std::to_string(lineNo) + " 行年级不是整数";
-            return false;
-        }
-        if (fields[0].empty() || students_.count(fields[0])) {
-            error = "students.txt 第 " + std::to_string(lineNo) + " 行 id 为空或重复";
             return false;
         }
         students_.emplace(fields[0], Student(fields[0], fields[1], fields[2], grade,
                                              fields[4], fields[5], fields[6]));
+        studentLines_[fields[0]] = lineNo;
     }
     return true;
 }
@@ -310,6 +539,7 @@ bool DataStore::loadTeachers(std::string& error) {
         return false;
     }
     teachers_.clear();
+    teacherLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
     while (std::getline(in, line)) {
@@ -317,16 +547,21 @@ bool DataStore::loadTeachers(std::string& error) {
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
-        if (fields.size() < 6) {
-            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行字段不足";
+        if (fields.size() != 6) {
+            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
             return false;
         }
-        if (fields[0].empty() || teachers_.count(fields[0])) {
-            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行 id 为空或重复";
+        if (fields[0].empty() || fields[1].empty() || fields[2].empty() || fields[3].empty()) {
+            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行教师 id、姓名、性别或班级为空";
+            return false;
+        }
+        if (teachers_.count(fields[0])) {
+            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行教师 id 重复";
             return false;
         }
         teachers_.emplace(fields[0], Teacher(fields[0], fields[1], fields[2],
                                              fields[3], fields[4], fields[5]));
+        teacherLines_[fields[0]] = lineNo;
     }
     return true;
 }
@@ -338,6 +573,7 @@ bool DataStore::loadClasses(std::string& error) {
         return false;
     }
     classes_.clear();
+    classLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
     while (std::getline(in, line)) {
@@ -345,22 +581,25 @@ bool DataStore::loadClasses(std::string& error) {
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
-        if (fields.size() < 4) {
-            error = "classes.txt 第 " + std::to_string(lineNo) + " 行字段不足";
+        if (fields.size() != 4) {
+            error = "classes.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
+            return false;
+        }
+        if (fields[0].empty() || fields[1].empty() || fields[3].empty()) {
+            error = "classes.txt 第 " + std::to_string(lineNo) + " 行班级 id、名称或班主任为空";
+            return false;
+        }
+        if (classes_.count(fields[0])) {
+            error = "classes.txt 第 " + std::to_string(lineNo) + " 行班级 id 重复";
             return false;
         }
         int grade = 0;
-        try {
-            grade = std::stoi(fields[2]);
-        } catch (const std::exception&) {
+        if (!parseIntStrict(fields[2], grade)) {
             error = "classes.txt 第 " + std::to_string(lineNo) + " 行年级不是整数";
             return false;
         }
-        if (fields[0].empty() || classes_.count(fields[0])) {
-            error = "classes.txt 第 " + std::to_string(lineNo) + " 行 id 为空或重复";
-            return false;
-        }
         classes_.emplace(fields[0], SchoolClass{fields[0], fields[1], grade, fields[3]});
+        classLines_[fields[0]] = lineNo;
     }
     return true;
 }
@@ -372,6 +611,7 @@ bool DataStore::loadCourses(std::string& error) {
         return false;
     }
     courses_.clear();
+    courseLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
     while (std::getline(in, line)) {
@@ -379,20 +619,25 @@ bool DataStore::loadCourses(std::string& error) {
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
-        if (fields.size() < 3) {
-            error = "courses.txt 第 " + std::to_string(lineNo) + " 行字段不足";
+        if (fields.size() != 3) {
+            error = "courses.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
+            return false;
+        }
+        if (fields[0].empty() || fields[1].empty()) {
+            error = "courses.txt 第 " + std::to_string(lineNo) + " 行课程 id 或名称为空";
+            return false;
+        }
+        if (courses_.count(fields[0])) {
+            error = "courses.txt 第 " + std::to_string(lineNo) + " 行课程 id 重复";
             return false;
         }
         double credit = 0.0;
-        if (!parseDouble(fields[2], credit)) {
-            error = "courses.txt 第 " + std::to_string(lineNo) + " 行学分不是数字";
-            return false;
-        }
-        if (fields[0].empty() || courses_.count(fields[0])) {
-            error = "courses.txt 第 " + std::to_string(lineNo) + " 行 id 为空或重复";
+        if (!parseDoubleStrict(fields[2], credit) || !(credit > 0.0)) {
+            error = "courses.txt 第 " + std::to_string(lineNo) + " 行学分非法";
             return false;
         }
         courses_.emplace(fields[0], Course{fields[0], fields[1], credit});
+        courseLines_[fields[0]] = lineNo;
     }
     return true;
 }
@@ -404,23 +649,39 @@ bool DataStore::loadGrades(std::string& error) {
         return false;
     }
     grades_.clear();
+    gradeLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
+    std::map<std::pair<std::string, std::string>, std::size_t> seen;
     while (std::getline(in, line)) {
         ++lineNo;
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
-        if (fields.size() < 3) {
-            error = "grades.txt 第 " + std::to_string(lineNo) + " 行字段不足";
+        if (fields.size() != 3) {
+            error = "grades.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
+            return false;
+        }
+        if (fields[0].empty() || fields[1].empty()) {
+            error = "grades.txt 第 " + std::to_string(lineNo) + " 行学号或课程 id 为空";
             return false;
         }
         double score = 0.0;
-        if (!parseDouble(fields[2], score) || score < 0.0 || score > 100.0) {
-            error = "grades.txt 第 " + std::to_string(lineNo) + " 行成绩非法";
+        if (!parseDoubleStrict(fields[2], score) || score < 0.0 || score > 100.0) {
+            error = "grades.txt 第 " + std::to_string(lineNo) + " 行成绩非法（应为 0～100）";
             return false;
         }
+        const auto key = std::make_pair(fields[0], fields[1]);
+        const auto previous = seen.find(key);
+        if (previous != seen.end()) {
+            error = "grades.txt 第 " + std::to_string(lineNo) + " 行学生 " + fields[0]
+                    + " 的课程 " + fields[1] + " 重复（首次出现在第 "
+                    + std::to_string(previous->second) + " 行）";
+            return false;
+        }
+        seen.emplace(key, lineNo);
         grades_.push_back(GradeRecord{fields[0], fields[1], score});
+        gradeLines_.push_back(lineNo);
     }
     return true;
 }

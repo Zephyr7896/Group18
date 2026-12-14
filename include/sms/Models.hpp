@@ -14,17 +14,22 @@ Role roleFromString(const std::string& text);
 class User {
 public:
     User() = default;
-    User(std::string id, std::string passwordHash, std::string name, Role role, bool enabled = true);
+    User(std::string id, std::string passwordHash, std::string name, Role role, bool enabled = true,
+         int failedAttempts = 0, bool locked = false);
 
     const std::string& id() const noexcept { return id_; }
     const std::string& passwordHash() const noexcept { return passwordHash_; }
     const std::string& name() const noexcept { return name_; }
     Role role() const noexcept { return role_; }
     bool enabled() const noexcept { return enabled_; }
+    int failedAttempts() const noexcept { return failedAttempts_; }
+    bool locked() const noexcept { return locked_; }
 
     void setPasswordHash(std::string hash) { passwordHash_ = std::move(hash); }
     void setName(std::string name) { name_ = std::move(name); }
     void setEnabled(bool enabled) { enabled_ = enabled; }
+    void setFailedAttempts(int attempts) { failedAttempts_ = attempts; }
+    void setLocked(bool locked) { locked_ = locked; }
 
 private:
     std::string id_;
@@ -32,6 +37,9 @@ private:
     std::string name_;
     Role role_ = Role::Student;
     bool enabled_ = true;
+    // 登录模块使用：数据层负责持久化，具体锁定/解锁逻辑由 AuthService 实现。
+    int failedAttempts_ = 0;
+    bool locked_ = false;
 };
 
 // 学生和教师的公共档案字段。role() 由派生类实现，体现多态。

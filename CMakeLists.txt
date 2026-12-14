@@ -40,4 +40,10 @@ if(BUILD_TESTING)
     )
     target_link_libraries(sms_smoke_test PRIVATE sms_core)
     add_test(NAME sms_smoke COMMAND sms_smoke_test)
+
+    add_executable(sms_data_test
+        tests/test_data_report.cpp
+    )
+    target_link_libraries(sms_data_test PRIVATE sms_core)
+    add_test(NAME sms_data COMMAND sms_data_test)
 endif()

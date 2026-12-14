@@ -7,6 +7,8 @@ out/
 *.pdb
 *.ilk
 data/logs.txt
+data/login_logs.txt
 backup/
+exports/
 test_run_data/
 *_data/

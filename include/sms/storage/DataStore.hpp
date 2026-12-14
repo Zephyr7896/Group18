@@ -2,6 +2,7 @@
 
 #include "sms/Models.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -16,6 +17,10 @@ public:
 
     // 若 data/users.txt 不存在则生成演示数据；随后读取全部核心数据文件。
     bool loadOrCreate(std::string& error);
+    // 只读取并校验已有数据，不自动生成演示数据。
+    bool load(std::string& error);
+    // 校验字段、范围和跨表引用关系；启动和保存时都会调用。
+    bool validate(std::string& error) const;
     bool save(std::string& error) const;
 
     const std::filesystem::path& dataDir() const noexcept { return dataDir_; }
@@ -62,6 +67,14 @@ private:
     std::map<std::string, SchoolClass> classes_;
     std::map<std::string, Course> courses_;
     std::vector<GradeRecord> grades_;
+
+    // 最近一次加载时的行号，用于启动校验的错误定位。
+    std::map<std::string, std::size_t> userLines_;
+    std::map<std::string, std::size_t> studentLines_;
+    std::map<std::string, std::size_t> teacherLines_;
+    std::map<std::string, std::size_t> classLines_;
+    std::map<std::string, std::size_t> courseLines_;
+    std::vector<std::size_t> gradeLines_;
 };
 
 } // namespace sms

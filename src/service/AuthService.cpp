@@ -66,7 +66,7 @@ bool AuthService::changePassword(const std::string& userId, const std::string& o
 }
 
 std::vector<LogEntry> AuthService::loginHistory(const std::string& userId, std::size_t limit) const {
-    return log_.query(userId, "登录", limit);
+    return log_.loginHistory(userId, limit);
 }
 
 std::string AuthService::hashPassword(const std::string& userId, const std::string& password) {

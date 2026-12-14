@@ -17,12 +17,15 @@ Role roleFromString(const std::string& text) {
     return Role::Student;
 }
 
-User::User(std::string id, std::string passwordHash, std::string name, Role role, bool enabled)
+User::User(std::string id, std::string passwordHash, std::string name, Role role, bool enabled,
+           int failedAttempts, bool locked)
     : id_(std::move(id)),
       passwordHash_(std::move(passwordHash)),
       name_(std::move(name)),
       role_(role),
-      enabled_(enabled) {}
+      enabled_(enabled),
+      failedAttempts_(failedAttempts),
+      locked_(locked) {}
 
 Person::Person(std::string id, std::string name, std::string gender, std::string phone, std::string email)
     : id_(std::move(id)),

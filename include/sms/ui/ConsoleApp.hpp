@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace sms {
 
@@ -25,6 +26,13 @@ private:
     void runAdminMenu(const User& user);
     bool changePassword(const User& user);
     void printLoginHistory(const std::string& userId) const;
+    void printLogEntries(const std::vector<LogEntry>& entries) const;
+    void handleStudentExport(const User& user);
+    void handleTeacherExport(const User& user);
+    void handleTeacherImport(const User& user);
+    void runLogMenu(const User& user);
+    void runBackupMenu(const User& user);
+    void runBatchImportExportMenu(const User& user);
 
     static bool readLine(const std::string& prompt, std::string& value);
     static std::string trim(const std::string& text);
