@@ -107,4 +107,6 @@ student_manager [数据目录]
 3. 管理员端：账号增删禁用与密码重置、全量与批量数据操作、备份恢复。
 4. 通用：可视化图表、强密码哈希、日志检索与权限化清空、测试补充。
 
+具体到人、按周次的任务和验收标准见 [docs/team-plan.md](docs/team-plan.md)。
+
 更完整的类关系、权限矩阵和 TODO 见 [docs/architecture.md](docs/architecture.md)。
