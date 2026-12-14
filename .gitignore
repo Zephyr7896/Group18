@@ -1,0 +1,12 @@
+build/
+build-*/
+out/
+.vs/
+*.exe
+*.obj
+*.pdb
+*.ilk
+data/logs.txt
+backup/
+test_run_data/
+*_data/

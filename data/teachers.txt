@@ -1,0 +1,3 @@
+# id|name|gender|managedClassId|phone|email
+T001|李明|男|C01|13800000001|liming@example.com
+T002|王芳|女|C02|13800000002|wangfang@example.com

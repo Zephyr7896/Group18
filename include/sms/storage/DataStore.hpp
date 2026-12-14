@@ -1,0 +1,67 @@
+#pragma once
+
+#include "sms/Models.hpp"
+
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace sms {
+
+// 基于文本文件的简单数据仓库。脚手架不使用数据库，所有数据保存在 data/ 下。
+class DataStore {
+public:
+    explicit DataStore(std::filesystem::path dataDir);
+
+    // 若 data/users.txt 不存在则生成演示数据；随后读取全部核心数据文件。
+    bool loadOrCreate(std::string& error);
+    bool save(std::string& error) const;
+
+    const std::filesystem::path& dataDir() const noexcept { return dataDir_; }
+
+    std::map<std::string, User>& users() noexcept { return users_; }
+    const std::map<std::string, User>& users() const noexcept { return users_; }
+    std::map<std::string, Student>& students() noexcept { return students_; }
+    const std::map<std::string, Student>& students() const noexcept { return students_; }
+    std::map<std::string, Teacher>& teachers() noexcept { return teachers_; }
+    const std::map<std::string, Teacher>& teachers() const noexcept { return teachers_; }
+    std::map<std::string, SchoolClass>& classes() noexcept { return classes_; }
+    const std::map<std::string, SchoolClass>& classes() const noexcept { return classes_; }
+    std::map<std::string, Course>& courses() noexcept { return courses_; }
+    const std::map<std::string, Course>& courses() const noexcept { return courses_; }
+    std::vector<GradeRecord>& grades() noexcept { return grades_; }
+    const std::vector<GradeRecord>& grades() const noexcept { return grades_; }
+
+    User* findUser(const std::string& id);
+    const User* findUser(const std::string& id) const;
+    Student* findStudent(const std::string& id);
+    const Student* findStudent(const std::string& id) const;
+    Teacher* findTeacher(const std::string& id);
+    const Teacher* findTeacher(const std::string& id) const;
+    SchoolClass* findClass(const std::string& id);
+    const SchoolClass* findClass(const std::string& id) const;
+    Course* findCourse(const std::string& id);
+    const Course* findCourse(const std::string& id) const;
+    GradeRecord* findGrade(const std::string& studentId, const std::string& courseId);
+    const GradeRecord* findGrade(const std::string& studentId, const std::string& courseId) const;
+
+private:
+    void seedDemoData();
+    bool loadUsers(std::string& error);
+    bool loadStudents(std::string& error);
+    bool loadTeachers(std::string& error);
+    bool loadClasses(std::string& error);
+    bool loadCourses(std::string& error);
+    bool loadGrades(std::string& error);
+
+    std::filesystem::path dataDir_;
+    std::map<std::string, User> users_;
+    std::map<std::string, Student> students_;
+    std::map<std::string, Teacher> teachers_;
+    std::map<std::string, SchoolClass> classes_;
+    std::map<std::string, Course> courses_;
+    std::vector<GradeRecord> grades_;
+};
+
+} // namespace sms
