@@ -87,6 +87,13 @@ bool parseDoubleStrict(const std::string& text, double& value) {
     }
 }
 
+const std::vector<std::string>& coreDataFileNames() {
+    static const std::vector<std::string> files = {
+        "users.txt", "students.txt", "teachers.txt", "classes.txt", "courses.txt", "grades.txt",
+    };
+    return files;
+}
+
 std::string lineLabel(const char* file, const std::map<std::string, std::size_t>& lines,
                       const std::string& id) {
     const auto it = lines.find(id);
@@ -118,6 +125,20 @@ bool DataStore::loadOrCreate(std::string& error) {
         return false;
     }
     if (!hasUsers) {
+        for (const auto& name : coreDataFileNames()) {
+            if (name == "users.txt") continue;
+            ec.clear();
+            const bool exists = std::filesystem::exists(dataDir_ / name, ec);
+            if (ec) {
+                error = "无法检查数据文件 " + name + "：" + ec.message();
+                return false;
+            }
+            if (exists) {
+                error = "数据目录缺少 users.txt，但存在其他数据文件；"
+                        "为避免覆盖已有数据，已拒绝自动生成演示数据：" + dataDir_.string();
+                return false;
+            }
+        }
         seedDemoData();
         if (!save(error)) return false;
     }

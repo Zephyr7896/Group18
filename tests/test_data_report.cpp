@@ -85,6 +85,27 @@ int main() {
         sms::DataStore classGood(classCase);
         expect(classGood.load(error), "valid data loads after fix");
 
+        // 2.1 只缺 users.txt 但其他核心文件存在时，必须报错且不能覆盖已有数据。
+        const fs::path missingUsersCase = validationRoot / "missing_users";
+        sms::DataStore missingUsersSeed(missingUsersCase);
+        expect(missingUsersSeed.loadOrCreate(error), "seed missing users case");
+        const fs::path missingUsersStudentsPath = missingUsersCase / "students.txt";
+        const fs::path missingUsersGradesPath = missingUsersCase / "grades.txt";
+        const std::string beforeMissingUsersStudents = readAll(missingUsersStudentsPath);
+        const std::string beforeMissingUsersGrades = readAll(missingUsersGradesPath);
+        fs::remove(missingUsersCase / "users.txt");
+        sms::DataStore missingUsers(missingUsersCase);
+        expect(!missingUsers.loadOrCreate(error)
+                   && error.find("users.txt") != std::string::npos
+                   && error.find("拒绝") != std::string::npos,
+               "missing users.txt with other core files is rejected");
+        expect(readAll(missingUsersStudentsPath) == beforeMissingUsersStudents,
+               "missing users.txt does not overwrite students data");
+        expect(readAll(missingUsersGradesPath) == beforeMissingUsersGrades,
+               "missing users.txt does not overwrite grades data");
+        expect(!fs::exists(missingUsersCase / "users.txt"),
+               "missing users.txt is not silently recreated");
+
         const fs::path gradeCase = validationRoot / "grade";
         sms::DataStore gradeSeed(gradeCase);
         expect(gradeSeed.loadOrCreate(error), "seed grade validation case");

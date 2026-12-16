@@ -15,7 +15,8 @@ class DataStore {
 public:
     explicit DataStore(std::filesystem::path dataDir);
 
-    // 若 data/users.txt 不存在则生成演示数据；随后读取全部核心数据文件。
+    // 若数据目录没有任何核心数据文件则生成演示数据；若只缺 users.txt 但存在其他核心文件，
+    // 返回错误且不覆盖已有数据。随后读取全部核心数据文件。
     bool loadOrCreate(std::string& error);
     // 只读取并校验已有数据，不自动生成演示数据。
     bool load(std::string& error);
