@@ -175,7 +175,8 @@ std::vector<std::vector<std::string>> readLines(const std::string& file) {
 }
 
 bool writeLines(const std::string& file, const std::vector<std::vector<std::string>>& rows) {
-    createDirectories(file.substr(0, file.find_last_of("/\\")));
+    const std::size_t slash = file.find_last_of("/\\");
+    if (slash != std::string::npos) createDirectories(file.substr(0, slash));
     std::ofstream out(file.c_str(), std::ios::binary | std::ios::trunc);
     if (!out) return false;
     for (const auto& row : rows) {
@@ -297,7 +298,6 @@ bool UserAuthService::load(std::string* error) {
             try { a.failedAttempts = std::max(0, std::stoi(r[6])); } catch (...) { a.failedAttempts = 0; }
         }
         if (r.size() >= 8) a.locked = r[7] == "1";
-        // 失败次数已满但没写锁定标记时，也视为锁定，避免绕过。
         if (a.failedAttempts >= 3) a.locked = true;
         accounts_[a.username] = a;
     }
@@ -400,7 +400,7 @@ AuthResult UserAuthService::login(const std::string& username, const std::string
     if (a.locked) {
         log("登录失败", username + "（账号已锁定）", username);
         result.locked = true;
-        result.message = "账号已锁定，请联系管理员解锁或重置密码。";
+        result.message = "账号已锁定，请联系管理员解锁。";
         return result;
     }
     if (digest(a.salt, password) != a.digest) {
@@ -408,24 +408,22 @@ AuthResult UserAuthService::login(const std::string& username, const std::string
         const bool nowLocked = a.failedAttempts >= 3;
         if (nowLocked) a.locked = true;
         save(nullptr);
-        log("登录失败", username + "（第 " + std::to_string(a.failedAttempts) + " 次密码错误" +
-                       (nowLocked ? "，账号已锁定" : "") + "）", username);
+        log("登录失败", username + "（第 " + std::to_string(a.failedAttempts) + " 次失败"
+            + (nowLocked ? "，账号已锁定" : "") + "）", username);
         result.locked = nowLocked;
-        result.message = nowLocked
-            ? "连续 3 次密码错误，账号已锁定，请联系管理员。"
-            : "密码错误，你还有 " + std::to_string(3 - a.failedAttempts) + " 次机会。";
+        result.message = nowLocked ? "连续 3 次登录失败，账号已锁定，请联系管理员。"
+                                   : "账号或密码错误，还可尝试 " + std::to_string(3 - a.failedAttempts) + " 次。";
         return result;
     }
-
-    const bool needSave = a.failedAttempts != 0 || a.locked;
+    const bool changed = a.failedAttempts != 0;
     a.failedAttempts = 0;
     a.locked = false;
-    if (needSave) save(nullptr);
+    if (changed) save(nullptr);
     currentUser_ = username;
     log("登录成功", roleName(a.role));
     result.ok = true;
     result.role = a.role;
-    result.message = "登录成功，欢迎，" + username + "（" + roleName(a.role) + "）。";
+    result.message = "登录成功。";
     return result;
 }
 
@@ -452,13 +450,13 @@ bool UserAuthService::changePassword(const std::string& oldPassword,
                                      const std::string& repeatPassword,
                                      std::string* error) {
     auto it = accounts_.find(currentUser_);
-    if (it == accounts_.end()) {
+    if (!isLoggedIn() || it == accounts_.end()) {
         if (error) *error = "请先登录。";
         return false;
     }
     Account& a = it->second;
     if (digest(a.salt, oldPassword) != a.digest) {
-        log("修改密码失败", "原密码错误");
+        log("修改密码失败", "当前密码错误");
         if (error) *error = "当前密码不正确。";
         return false;
     }
@@ -480,22 +478,21 @@ bool UserAuthService::changePassword(const std::string& oldPassword,
 }
 
 std::vector<LoginRecord> UserAuthService::loginRecords(bool ownOnly) const {
-    std::vector<LoginRecord> records;
-    if (!isLoggedIn()) return records;
-    if (currentRole() == Role::Student) ownOnly = true; // 学生强制只能看本人记录
+    if (!isLoggedIn()) return {};
+    if (currentRole() == Role::Student) ownOnly = true;
 
+    std::vector<LoginRecord> records;
     if (logProvider_) {
         records = logProvider_();
     } else {
-        std::string file = joinPath(dataDir_, "login_records.txt");
-        auto rows = readLines(file);
+        auto rows = readLines(joinPath(dataDir_, "login_records.txt"));
         if (rows.empty()) {
-            file = joinPath(dataDir_, "logs.txt");
-            rows = readLines(file);
+            for (const auto& r : readLines(joinPath(dataDir_, "logs.txt"))) {
+                if (r.size() >= 5 && r[3].find("登录") == 0) rows.push_back(r);
+            }
         }
         for (const auto& r : rows) {
             if (r.size() < 5) continue;
-            if (r[3] != "登录成功" && r[3] != "登录失败") continue;
             records.push_back({r[0], r[1], r[2], r[3], r[4]});
         }
     }
@@ -567,7 +564,7 @@ bool UserAuthService::addAccount(const std::string& username, Role role,
             return false;
         }
         if (!studentExistsProvider_ || !studentExistsProvider_(studentId)) {
-            if (error) *error = "学生档案不存在，请先由管理员/教师创建学生档案。";
+            if (error) *error = "学生档案不存在，请先创建学生档案。";
             return false;
         }
         for (const auto& item : accounts_) {
@@ -835,8 +832,8 @@ void UserAuthConsole::accountManagementPrompt() {
         } else if (c == 2) {
             const std::string username = ask("新账号：");
             std::cout << "1. 学生  2. 教师  3. 超级管理员\n";
-            const int roleChoice = readInt("角色：", 1, 3);
-            const Role role = roleChoice == 1 ? Role::Student : (roleChoice == 2 ? Role::Teacher : Role::Admin);
+            const int choice = readInt("角色：", 1, 3);
+            const Role role = choice == 1 ? Role::Student : (choice == 2 ? Role::Teacher : Role::Admin);
             const std::string studentId = role == Role::Student ? ask("关联学号：") : "";
             const std::string password = ask("初始密码（至少 6 位）：");
             if (service_.addAccount(username, role, password, studentId, &error)) std::cout << "账号已创建。\n";
