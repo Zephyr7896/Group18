@@ -30,7 +30,8 @@ ConsoleApp::ConsoleApp(std::filesystem::path dataDir)
       studentService_(store_, auth_),
       teacherService_(store_, log_),
       adminService_(store_, log_),
-      reportService_(store_, log_, dataDir_) {}
+      reportService_(store_, log_, dataDir_),
+      gradeStats_(dataDir_.string()) {}
 
 int ConsoleApp::run() {
     std::string error;
@@ -71,7 +72,7 @@ void ConsoleApp::runStudentMenu(const User& user) {
         std::cout << "\n--- 学生菜单 ---\n"
                   << "1. 查看个人信息\n"
                   << "2. 查看成绩、总分、平均分与绩点\n"
-                  << "3. 查看班级与单科排名 [待实现]\n"
+                  << "3. 查看学业统计与班级排名\n"
                   << "4. 查看登录记录\n"
                   << "5. 导出个人成绩报表\n"
                   << "6. 修改登录密码\n"
@@ -118,9 +119,13 @@ void ConsoleApp::runStudentMenu(const User& user) {
                       << "，绩点：" << summary.gpa << '\n';
             break;
         }
-        case 3:
-            std::cout << "TODO：班级总分/平均分排名和单科排名将在后续迭代实现。\n";
+        case 3: {
+            configureGradeStats(user);
+            group18::GradeStatsConsole statsUi(gradeStats_);
+            log_.log(user.id(), roleToString(user.role()), "查看学业统计", user.id());
+            statsUi.studentReportPrompt(user.id());
             break;
+        }
         case 4:
             printLoginHistory(user.id());
             break;
@@ -147,7 +152,7 @@ void ConsoleApp::runTeacherMenu(const User& user) {
                   << "3. 查看本班成绩\n"
                   << "4. 录入或修改成绩\n"
                   << "5. 编辑本班学生信息 [待实现]\n"
-                  << "6. 班级统计、排名与图表 [待实现]\n"
+                  << "6. 班级统计、排名与图表\n"
                   << "7. 导出班级数据\n"
                   << "8. 批量导入本班成绩\n"
                   << "9. 修改登录密码\n"
@@ -220,9 +225,15 @@ void ConsoleApp::runTeacherMenu(const User& user) {
         case 5:
             std::cout << "TODO：编辑本班学生信息将在后续迭代实现。\n";
             break;
-        case 6:
-            std::cout << "TODO：班级统计、排名与图表将在后续迭代实现。\n";
+        case 6: {
+            const Teacher* teacher = store_.findTeacher(user.id());
+            if (!teacher) {
+                std::cout << "未找到教师档案。\n";
+                break;
+            }
+            runClassStatsMenu(user, teacher->managedClassId());
             break;
+        }
         case 7:
             handleTeacherExport(user);
             break;
@@ -245,13 +256,13 @@ void ConsoleApp::runAdminMenu(const User& user) {
     while (true) {
         std::cout << "\n--- 超级管理员菜单 ---\n"
                   << "1. 查看全部账号\n"
-                  << "2. 新增/删除/禁用账号、重置密码 [待实现]\n"
+                  << "2. 账号管理（新增/删除/启用禁用/重置密码/解锁）\n"
                   << "3. 数据概览\n"
                   << "4. 查看/检索/导出操作日志\n"
                   << "5. 清空操作日志\n"
                   << "6. 备份/恢复数据\n"
                   << "7. 批量导入/导出\n"
-                  << "8. 数据可视化统计 [待实现]\n"
+                  << "8. 排名、统计与可视化\n"
                   << "9. 修改登录密码\n"
                   << "0. 退出登录\n";
         const int choice = readChoice();
@@ -273,7 +284,7 @@ void ConsoleApp::runAdminMenu(const User& user) {
             break;
         }
         case 2:
-            std::cout << "TODO：批量账号管理、禁用/启用和密码重置将在后续迭代实现。\n";
+            runAccountManagementMenu(user);
             break;
         case 3:
             std::cout << "账号：" << store_.users().size()
@@ -307,9 +318,12 @@ void ConsoleApp::runAdminMenu(const User& user) {
         case 7:
             runBatchImportExportMenu(user);
             break;
-        case 8:
-            std::cout << "TODO：成绩分布图、分数段统计将在后续迭代实现。\n";
+        case 8: {
+            std::string classId;
+            if (!chooseClassForStats(classId)) break;
+            runClassStatsMenu(user, classId);
             break;
+        }
         case 9:
             changePassword(user);
             break;
@@ -318,6 +332,104 @@ void ConsoleApp::runAdminMenu(const User& user) {
         default:
             std::cout << "无效选项。\n";
             break;
+        }
+    }
+}
+
+void ConsoleApp::runAccountManagementMenu(const User& user) {
+    while (true) {
+        std::cout << "\n--- 账号管理 ---\n"
+                  << "1. 查看全部账号\n"
+                  << "2. 新增账号\n"
+                  << "3. 删除账号\n"
+                  << "4. 启用/禁用账号\n"
+                  << "5. 重置密码\n"
+                  << "6. 解锁账号\n"
+                  << "0. 返回\n";
+        const int choice = readChoice();
+        if (choice == -1) return;
+        if (choice == -2) {
+            std::cout << "请输入数字选项。\n";
+            continue;
+        }
+        std::string error;
+        if (choice == 0) return;
+        if (choice == 1) {
+            const auto users = adminService_.listUsers();
+            std::cout << "账号 | 姓名 | 角色 | 状态 | 锁定\n";
+            for (const auto& item : users) {
+                std::cout << item.id() << " | " << item.name() << " | "
+                          << roleDisplayName(item.role()) << " | "
+                          << (item.enabled() ? "启用" : "禁用") << " | "
+                          << (item.locked() ? "已锁定" : "正常") << '\n';
+            }
+        } else if (choice == 2) {
+            std::string username;
+            std::string password;
+            if (!readLine("新账号：", username)) return;
+            std::cout << "1. 学生  2. 教师  3. 超级管理员\n";
+            const int roleChoice = readChoice();
+            if (roleChoice < 1 || roleChoice > 3) {
+                std::cout << "角色无效。\n";
+                continue;
+            }
+            if (!readLine("初始密码（至少 6 位）：", password)) return;
+            const Role role = roleChoice == 1 ? Role::Student
+                              : (roleChoice == 2 ? Role::Teacher : Role::Admin);
+            if (adminService_.addAccount(user.id(), username, role, password, error)) {
+                std::cout << "账号已创建。\n";
+            } else {
+                std::cout << "创建失败：" << error << '\n';
+            }
+        } else if (choice == 3) {
+            std::string username;
+            std::string answer;
+            if (!readLine("要删除的账号：", username)) return;
+            if (!readLine("确认删除该账号？(y/N)：", answer)) return;
+            if (answer != "y" && answer != "Y") {
+                std::cout << "已取消。\n";
+                continue;
+            }
+            if (adminService_.removeAccount(user.id(), username, error)) {
+                std::cout << "账号已删除。\n";
+            } else {
+                std::cout << "删除失败：" << error << '\n';
+            }
+        } else if (choice == 4) {
+            std::string username;
+            std::string answer;
+            if (!readLine("账号：", username)) return;
+            if (!readLine("启用还是禁用？(y=启用, n=禁用)：", answer)) return;
+            if (answer != "y" && answer != "Y" && answer != "n" && answer != "N") {
+                std::cout << "请输入 y 或 n。\n";
+                continue;
+            }
+            const bool enabled = answer == "y" || answer == "Y";
+            if (adminService_.setAccountEnabled(user.id(), username, enabled, error)) {
+                std::cout << (enabled ? "账号已启用。\n" : "账号已禁用。\n");
+            } else {
+                std::cout << "操作失败：" << error << '\n';
+            }
+        } else if (choice == 5) {
+            std::string username;
+            std::string password;
+            if (!readLine("账号：", username)) return;
+            if (!readLine("新密码（至少 6 位）：", password)) return;
+            if (adminService_.resetPassword(user.id(), username, password, error)) {
+                std::cout << "密码已重置，账号已解锁。\n";
+            } else {
+                std::cout << "重置失败：" << error << '\n';
+            }
+        } else if (choice == 6) {
+            std::string username;
+            if (!readLine("账号：", username)) return;
+            if (adminService_.unlockAccount(user.id(), username, error)) {
+                std::cout << "账号已解锁。\n";
+            } else {
+                std::cout << "解锁失败：" << error << '\n';
+            }
+        } else {
+            std::cout << "无效选项。\n";
         }
     }
 }
@@ -597,6 +709,105 @@ void ConsoleApp::runBatchImportExportMenu(const User& user) {
         default:
             std::cout << "无效选项。\n";
             break;
+        }
+    }
+}
+
+void ConsoleApp::configureGradeStats(const User& user) {
+    gradeStats_.setStudentsProvider([this] {
+        std::vector<group18::StudentInfo> result;
+        for (const auto& [id, student] : store_.students()) {
+            result.push_back(group18::StudentInfo{student.id(), student.name(), student.classId()});
+        }
+        return result;
+    });
+    gradeStats_.setCoursesProvider([this] {
+        std::vector<group18::CourseInfo> result;
+        for (const auto& [id, course] : store_.courses()) {
+            result.push_back(group18::CourseInfo{course.id, course.name, course.credit});
+        }
+        return result;
+    });
+    gradeStats_.setClassNameProvider([this](const std::string& classId) {
+        const SchoolClass* item = store_.findClass(classId);
+        return item ? item->name : classId;
+    });
+    gradeStats_.setStudentAccessProvider([this, user](const std::string& studentId) {
+        if (user.role() == Role::Admin) return true;
+        const Student* student = store_.findStudent(studentId);
+        if (!student) return false;
+        if (user.role() == Role::Student) return user.id() == studentId;
+        const Teacher* teacher = store_.findTeacher(user.id());
+        return teacher && teacher->managedClassId() == student->classId();
+    });
+    gradeStats_.setClassAccessProvider([this, user](const std::string& classId) {
+        if (user.role() == Role::Admin) return true;
+        if (user.role() == Role::Teacher) {
+            const Teacher* teacher = store_.findTeacher(user.id());
+            return teacher && teacher->managedClassId() == classId;
+        }
+        const Student* student = store_.findStudent(user.id());
+        return student && student->classId() == classId;
+    });
+    gradeStats_.setLogSink([this, user](const std::string& action, const std::string& detail) {
+        log_.log(user.id(), roleToString(user.role()), action, detail);
+    });
+    std::string error;
+    if (!gradeStats_.load(&error)) {
+        std::cout << "加载成绩统计数据失败：" << error << '\n';
+    }
+}
+
+bool ConsoleApp::chooseClassForStats(std::string& classId) const {
+    if (store_.classes().empty()) {
+        std::cout << "暂无班级。\n";
+        return false;
+    }
+    std::vector<std::string> ids;
+    std::cout << "班级列表：\n";
+    for (const auto& item : store_.classes()) {
+        ids.push_back(item.first);
+        std::cout << "  " << ids.size() << ". " << item.second.name << "（" << item.first << "）\n";
+    }
+    while (true) {
+        const int choice = readChoice();
+        if (choice == -1) return false;
+        if (choice == -2) {
+            std::cout << "请输入数字选项。\n";
+            continue;
+        }
+        if (choice == 0) return false;
+        if (choice >= 1 && choice <= static_cast<int>(ids.size())) {
+            classId = ids[static_cast<std::size_t>(choice - 1)];
+            return true;
+        }
+        std::cout << "无效选项。\n";
+    }
+}
+
+void ConsoleApp::runClassStatsMenu(const User& user, const std::string& classId) {
+    configureGradeStats(user);
+    group18::GradeStatsConsole statsUi(gradeStats_);
+    while (true) {
+        std::cout << "\n--- 排名与统计（" << classId << "）---\n"
+                  << "1. 排名\n"
+                  << "2. 班级统计与图表\n"
+                  << "0. 返回\n";
+        const int choice = readChoice();
+        if (choice == -1) return;
+        if (choice == -2) {
+            std::cout << "请输入数字选项。\n";
+            continue;
+        }
+        if (choice == 0) return;
+        if (choice == 1) {
+            log_.log(user.id(), roleToString(user.role()), "查看班级排名", classId);
+            statsUi.rankingPrompt(classId);
+        } else if (choice == 2) {
+            log_.log(user.id(), roleToString(user.role()), "查看班级统计", classId);
+            statsUi.classStatisticsPrompt(classId);
+        } else {
+            std::cout << "无效选项。\n";
         }
     }
 }

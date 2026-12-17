@@ -1,4 +1,4 @@
-#include "user_auth.h"
+#include "group18/user_auth.h"
 
 #include <cstdio>
 #include <fstream>
@@ -140,6 +140,7 @@ int main() {
     const auto batch = verify.importAccountsFromFile(importFile);
     check(batch.ok == 2 && batch.failed == 2, "批量导入：成功 2 行、拒绝 2 行并给出行号");
     verify.logout();
+    std::remove(importFile.c_str());
 
     std::cout << "\n总计失败项：" << failures << "\n";
     return failures == 0 ? 0 : 1;

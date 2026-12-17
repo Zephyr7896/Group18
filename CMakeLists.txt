@@ -20,6 +20,8 @@ add_library(sms_core
     src/service/TeacherService.cpp
     src/service/AdminService.cpp
     src/service/ReportService.cpp
+    src/group18/user_auth.cpp
+    src/group18/grade_stats.cpp
 )
 target_include_directories(sms_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
@@ -46,4 +48,16 @@ if(BUILD_TESTING)
     )
     target_link_libraries(sms_data_test PRIVATE sms_core)
     add_test(NAME sms_data COMMAND sms_data_test)
+
+    add_executable(sms_user_auth_test
+        tests/test_user_auth.cpp
+    )
+    target_link_libraries(sms_user_auth_test PRIVATE sms_core)
+    add_test(NAME sms_user_auth COMMAND sms_user_auth_test)
+
+    add_executable(sms_grade_stats_test
+        tests/test_grade_stats.cpp
+    )
+    target_link_libraries(sms_grade_stats_test PRIVATE sms_core)
+    add_test(NAME sms_grade_stats COMMAND sms_grade_stats_test)
 endif()

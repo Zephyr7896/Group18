@@ -1,6 +1,7 @@
 #include "sms/storage/DataStore.hpp"
 #include "sms/service/LogService.hpp"
 #include "sms/service/AuthService.hpp"
+#include "sms/service/AdminService.hpp"
 #include "sms/service/ReportService.hpp"
 
 #include <filesystem>
@@ -127,6 +128,84 @@ int main() {
         expect(!auth.loginHistory("admin", 10).empty(), "admin login history");
         expect(fs::exists(log.loginLogFile()), "separate login log file");
 
+        // 3.1 登录失败三次锁定（C1）。
+        const fs::path lockCase = validationRoot / "login_lock";
+        sms::DataStore lockStore(lockCase);
+        expect(lockStore.loadOrCreate(error), "seed login lock case");
+        sms::LogService lockLog(lockCase / "logs.txt");
+        sms::AuthService lockAuth(lockStore, lockLog);
+        std::string lockError;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            expect(!lockAuth.login("S2026001", "wrong", lockError).has_value(),
+                   "wrong password attempt rejected");
+        }
+        expect(lockStore.findUser("S2026001")->failedAttempts() == 3
+                   && lockStore.findUser("S2026001")->locked(),
+               "account locked after three failures");
+        expect(!lockAuth.login("S2026001", "student123", lockError).has_value()
+                   && lockError.find("锁定") != std::string::npos,
+               "locked account rejects correct password");
+        sms::DataStore lockAuthReload(lockCase);
+        expect(lockAuthReload.load(error), "reload locked account state");
+        expect(lockAuthReload.findUser("S2026001")->locked()
+                   && lockAuthReload.findUser("S2026001")->failedAttempts() == 3,
+               "lockout state persists across restart");
+        expect(!lockAuth.login("S2026002", "wrong", lockError).has_value(),
+               "second student wrong password rejected");
+        expect(lockAuth.login("S2026002", "student123", lockError).has_value(),
+               "second student login succeeds");
+        expect(lockStore.findUser("S2026002")->failedAttempts() == 0,
+               "successful login resets failed attempts");
+
+        // 3.2 管理员账号管理：解锁、禁用/启用、重置密码、新增、删除和服务层权限。
+        sms::AdminService lockAdmin(lockStore, lockLog);
+        std::string adminError;
+        expect(lockAdmin.unlockAccount("admin", "S2026001", adminError),
+               "admin unlocks account");
+        expect(lockAuth.login("S2026001", "student123", lockError).has_value(),
+               "unlocked account logs in");
+        expect(!lockAdmin.clearLogs("S2026001", adminError),
+               "student cannot clear logs");
+        expect(!lockAdmin.setAccountEnabled("S2026001", "S2026002", false, adminError),
+               "student cannot manage accounts");
+        expect(lockAdmin.setAccountEnabled("admin", "S2026002", false, adminError),
+               "admin disables account");
+        expect(!lockAuth.login("S2026002", "student123", lockError).has_value(),
+               "disabled account is rejected");
+        expect(lockAdmin.setAccountEnabled("admin", "S2026002", true, adminError),
+               "admin enables account");
+        expect(lockAdmin.resetPassword("admin", "S2026002", "newpass123", adminError),
+               "admin resets password");
+        expect(lockAuth.login("S2026002", "newpass123", lockError).has_value(),
+               "new password works after reset");
+        expect(lockAdmin.addAccount("admin", "newadmin", sms::Role::Admin, "admin456", adminError),
+               "admin adds admin account");
+        expect(lockAuth.login("newadmin", "admin456", lockError).has_value(),
+               "new admin account can log in");
+        expect(!lockAdmin.removeAccount("admin", "admin", adminError),
+               "admin cannot delete self");
+        expect(!lockAdmin.setAccountEnabled("admin", "admin", false, adminError),
+               "admin cannot disable self");
+        expect(lockAdmin.removeAccount("admin", "newadmin", adminError),
+               "admin removes another admin account");
+        expect(!lockAdmin.addAccount("admin", "S9999999", sms::Role::Student, "pass123", adminError),
+               "student account requires existing profile");
+        expect(lockAdmin.removeAccount("admin", "S2026002", adminError),
+               "admin removes student account");
+        expect(lockStore.findUser("S2026002") == nullptr
+                   && lockStore.findStudent("S2026002") == nullptr
+                   && lockStore.findGrade("S2026002", "C101") == nullptr,
+               "student account/profile/grades removed together");
+        expect(lockAdmin.removeAccount("admin", "T002", adminError),
+               "admin removes teacher account");
+        expect(lockStore.findUser("T002") == nullptr
+                   && lockStore.findTeacher("T002") == nullptr
+                   && lockStore.findClass("C02")->headTeacherId.empty(),
+               "teacher account/profile removed and class head cleared");
+        sms::DataStore lockReloadAfterTeacher(lockCase);
+        expect(lockReloadAfterTeacher.load(adminError),
+               "data remains valid after teacher removal");
+
         sms::LogFilter adminLogFilter;
         adminLogFilter.userId = "admin";
         expect(!log.search(adminLogFilter).empty(), "log search by user");
@@ -224,6 +303,31 @@ int main() {
         sms::LogFilter importFilter;
         importFilter.action = "批量导入成绩";
         expect(!log.search(importFilter).empty(), "batch import logged");
+
+        // 4.1 服务层二次权限校验。
+        std::vector<fs::path> forbiddenFiles;
+        expect(!report.exportClassReports("C02", root / "forbidden_exports", "T001",
+                                          forbiddenFiles, error)
+                   && error.find("权限") != std::string::npos,
+               "teacher cannot export another class");
+        fs::path forbiddenFile;
+        expect(!report.exportStudentReport("S2026002", "", root / "forbidden_exports",
+                                           "S2026001", forbiddenFile, error)
+                   && error.find("权限") != std::string::npos,
+               "student cannot export another student");
+        expect(!report.exportLogs(root / "forbidden_exports", sms::LogFilter{}, "T001",
+                                  forbiddenFile, error)
+                   && error.find("管理员") != std::string::npos,
+               "teacher cannot export logs");
+        expect(!report.backupData("S2026001", root / "forbidden_backup", error)
+                   && error.find("管理员") != std::string::npos,
+               "student cannot backup");
+        expect(!report.restoreData("S2026001", root / "forbidden_backup", error)
+                   && error.find("管理员") != std::string::npos,
+               "student cannot restore");
+        expect(!report.importGrades(importOk, "C02", "T001", imported, error)
+                   && error.find("本班") != std::string::npos,
+               "teacher cannot import another class");
 
         // 5. 备份与恢复。
         const fs::path backupDir = root / "backup_case";

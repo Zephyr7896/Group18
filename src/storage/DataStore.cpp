@@ -170,6 +170,7 @@ bool DataStore::load(std::string& error) {
 bool DataStore::validate(std::string& error) const {
     // 班级与班主任必须是双向一致的关系。
     for (const auto& [id, teacher] : teachers_) {
+        if (teacher.managedClassId().empty()) continue;
         const auto classIt = classes_.find(teacher.managedClassId());
         if (classIt == classes_.end()) {
             error = lineLabel("teachers.txt", teacherLines_, id) + "：教师 " + id
@@ -183,6 +184,7 @@ bool DataStore::validate(std::string& error) const {
         }
     }
     for (const auto& [id, item] : classes_) {
+        if (item.headTeacherId.empty()) continue;
         const auto teacherIt = teachers_.find(item.headTeacherId);
         if (teacherIt == teachers_.end()) {
             error = lineLabel("classes.txt", classLines_, id) + "：班级 " + id + " 的班主任 "
@@ -572,8 +574,8 @@ bool DataStore::loadTeachers(std::string& error) {
             error = "teachers.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
             return false;
         }
-        if (fields[0].empty() || fields[1].empty() || fields[2].empty() || fields[3].empty()) {
-            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行教师 id、姓名、性别或班级为空";
+        if (fields[0].empty() || fields[1].empty() || fields[2].empty()) {
+            error = "teachers.txt 第 " + std::to_string(lineNo) + " 行教师 id、姓名或性别为空";
             return false;
         }
         if (teachers_.count(fields[0])) {
@@ -606,8 +608,8 @@ bool DataStore::loadClasses(std::string& error) {
             error = "classes.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
             return false;
         }
-        if (fields[0].empty() || fields[1].empty() || fields[3].empty()) {
-            error = "classes.txt 第 " + std::to_string(lineNo) + " 行班级 id、名称或班主任为空";
+        if (fields[0].empty() || fields[1].empty()) {
+            error = "classes.txt 第 " + std::to_string(lineNo) + " 行班级 id 或名称为空";
             return false;
         }
         if (classes_.count(fields[0])) {

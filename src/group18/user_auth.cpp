@@ -1,4 +1,4 @@
-#include "user_auth.h"
+#include "group18/user_auth.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,6 +11,7 @@
 #include <iostream>
 #include <random>
 #include <sstream>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -18,8 +19,6 @@
 #endif
 #include <direct.h>
 #include <windows.h>
-#else
-#include <sys/stat.h>
 #endif
 
 namespace group18 {

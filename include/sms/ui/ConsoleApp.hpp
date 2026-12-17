@@ -8,6 +8,7 @@
 #include "sms/service/TeacherService.hpp"
 #include "sms/service/AdminService.hpp"
 #include "sms/service/ReportService.hpp"
+#include "group18/grade_stats.h"
 
 #include <filesystem>
 #include <string>
@@ -33,6 +34,10 @@ private:
     void runLogMenu(const User& user);
     void runBackupMenu(const User& user);
     void runBatchImportExportMenu(const User& user);
+    void runAccountManagementMenu(const User& user);
+    void configureGradeStats(const User& user);
+    void runClassStatsMenu(const User& user, const std::string& classId);
+    bool chooseClassForStats(std::string& classId) const;
 
     static bool readLine(const std::string& prompt, std::string& value);
     static std::string trim(const std::string& text);
@@ -47,6 +52,7 @@ private:
     TeacherService teacherService_;
     AdminService adminService_;
     ReportService reportService_;
+    group18::GradeStatsService gradeStats_;
 };
 
 } // namespace sms

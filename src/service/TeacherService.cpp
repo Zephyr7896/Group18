@@ -64,6 +64,11 @@ std::vector<GradeRecord> TeacherService::classGrades(const std::string& teacherI
 
 bool TeacherService::setGrade(const std::string& teacherId, const std::string& studentId,
                               const std::string& courseId, double score, std::string& error) {
+    const User* actor = store_.findUser(teacherId);
+    if (!actor || actor->role() != Role::Teacher || !actor->enabled() || actor->locked()) {
+        error = "操作者不是可用的教师账号";
+        return false;
+    }
     const Teacher* owner = store_.findTeacher(teacherId);
     if (!owner) {
         error = "教师档案不存在";

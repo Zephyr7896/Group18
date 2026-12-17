@@ -114,6 +114,12 @@ std::string roleOf(const DataStore& store, const std::string& operatorId) {
     return user ? roleToString(user->role()) : "unknown";
 }
 
+const User* activeUser(const DataStore& store, const std::string& operatorId) {
+    const User* user = store.findUser(operatorId);
+    if (!user || !user->enabled() || user->locked()) return nullptr;
+    return user;
+}
+
 bool writeTextFile(const std::filesystem::path& path, const std::string& content, std::string& error) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -503,6 +509,22 @@ bool ReportService::exportStudentReport(const std::string& studentId, const std:
         error = "学生不存在：" + studentId;
         return false;
     }
+    const User* actor = activeUser(store_, operatorId);
+    if (!actor) {
+        error = "操作者无效或无权导出学生成绩单";
+        return false;
+    }
+    bool allowed = actor->role() == Role::Admin;
+    if (actor->role() == Role::Student) {
+        allowed = operatorId == studentId;
+    } else if (actor->role() == Role::Teacher) {
+        const Teacher* teacher = store_.findTeacher(operatorId);
+        allowed = teacher && teacher->managedClassId() == student->classId();
+    }
+    if (!allowed) {
+        error = "无权限导出该学生成绩单";
+        return false;
+    }
     const Course* filterCourse = nullptr;
     if (!courseId.empty()) {
         filterCourse = store_.findCourse(courseId);
@@ -584,6 +606,22 @@ bool ReportService::exportClassReports(const std::string& classId,
         error = "班级不存在：" + classId;
         return false;
     }
+    const User* actor = activeUser(store_, operatorId);
+    if (!actor) {
+        error = "操作者无效或无权导出班级数据";
+        return false;
+    }
+    bool allowed = actor->role() == Role::Admin;
+    if (actor->role() == Role::Teacher) {
+        const Teacher* teacher = store_.findTeacher(operatorId);
+        allowed = teacher && teacher->managedClassId() == classId;
+    } else if (actor->role() == Role::Student) {
+        allowed = false;
+    }
+    if (!allowed) {
+        error = "无权限导出该班级数据";
+        return false;
+    }
     const Teacher* headTeacher = store_.findTeacher(item->headTeacherId);
     const std::vector<const Student*> students = classStudents(store_, classId);
     const std::vector<const Course*> courses = allCourses(store_);
@@ -626,6 +664,11 @@ bool ReportService::exportClassReports(const std::string& classId,
 bool ReportService::exportLogs(const std::filesystem::path& outputDir, const LogFilter& filter,
                                const std::string& operatorId,
                                std::filesystem::path& writtenFile, std::string& error) {
+    const User* actor = activeUser(store_, operatorId);
+    if (!actor || actor->role() != Role::Admin) {
+        error = "只有管理员可以导出操作日志";
+        return false;
+    }
     std::vector<LogEntry> entries = log_.search(filter);
     std::reverse(entries.begin(), entries.end());
 
@@ -666,6 +709,21 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
                                  const std::string& operatorId,
                                  std::size_t& importedCount, std::string& error) {
     importedCount = 0;
+    const User* actor = activeUser(store_, operatorId);
+    if (!actor) {
+        error = "操作者无效或无权批量导入成绩";
+        return false;
+    }
+    if (actor->role() == Role::Teacher) {
+        const Teacher* teacher = store_.findTeacher(operatorId);
+        if (!teacher || classFilter.empty() || teacher->managedClassId() != classFilter) {
+            error = "教师只能批量导入本班成绩";
+            return false;
+        }
+    } else if (actor->role() != Role::Admin) {
+        error = "无权限批量导入成绩";
+        return false;
+    }
     if (!classFilter.empty() && !store_.findClass(classFilter)) {
         error = "班级不存在：" + classFilter;
         return false;
@@ -772,6 +830,11 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
 
 bool ReportService::backupData(const std::string& operatorId,
                                const std::filesystem::path& targetDir, std::string& error) {
+    const User* actor = activeUser(store_, operatorId);
+    if (!actor || actor->role() != Role::Admin) {
+        error = "只有管理员可以备份数据";
+        return false;
+    }
     std::string validationError;
     if (!store_.validate(validationError)) {
         error = "当前数据校验失败，不能备份：" + validationError;
@@ -831,6 +894,11 @@ bool ReportService::backupData(const std::string& operatorId,
 
 bool ReportService::restoreData(const std::string& operatorId,
                                 const std::filesystem::path& backupDir, std::string& error) {
+    const User* actor = activeUser(store_, operatorId);
+    if (!actor || actor->role() != Role::Admin) {
+        error = "只有管理员可以恢复数据";
+        return false;
+    }
     std::error_code ec;
     if (!std::filesystem::is_directory(backupDir, ec)) {
         error = "备份目录不存在或不是目录：" + pathToUtf8(backupDir);
@@ -903,11 +971,15 @@ bool ReportService::restoreData(const std::string& operatorId,
     };
 
     for (const auto& name : manifest.files) {
-        ec.clear();
-        std::filesystem::copy_file(backupDir / utf8Path(name), dataDir_ / utf8Path(name),
-                                   std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
-            error = "恢复文件失败：" + name + "：" + ec.message();
+        std::string content;
+        std::string fileError;
+        if (!readBinaryFile(backupDir / utf8Path(name), content, fileError)) {
+            error = "恢复文件失败：" + name + "：" + fileError;
+            rollback();
+            return false;
+        }
+        if (!writeBinaryFile(dataDir_ / utf8Path(name), content, fileError)) {
+            error = "恢复文件失败：" + name + "：" + fileError;
             rollback();
             return false;
         }
