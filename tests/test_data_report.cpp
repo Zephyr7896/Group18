@@ -259,6 +259,35 @@ int main() {
         }
         expect(hasInfo && hasGrades && hasRanking && hasStats, "all four class report types");
 
+        // 3.3 排名报表不包含未录入任何成绩的学生。
+        const fs::path noGradeCase = validationRoot / "no_grade_ranking";
+        sms::DataStore noGradeStore(noGradeCase);
+        expect(noGradeStore.loadOrCreate(error), "seed no-grade ranking case");
+        noGradeStore.users().emplace(
+            "S2026006",
+            sms::User("S2026006", sms::AuthService::hashPassword("S2026006", "student123"),
+                      "无成绩", sms::Role::Student, true));
+        noGradeStore.students().emplace(
+            "S2026006",
+            sms::Student("S2026006", "无成绩", "男", 2026, "C01", "13800001006", "none@example.com"));
+        expect(noGradeStore.save(error), "add no-grade student");
+        sms::LogService noGradeLog(noGradeCase / "logs.txt");
+        sms::ReportService noGradeReport(noGradeStore, noGradeLog, noGradeCase);
+        std::vector<fs::path> noGradeFiles;
+        expect(noGradeReport.exportClassReports("C01", noGradeCase / "exports", "T001",
+                                                noGradeFiles, error),
+               "export class reports with no-grade student");
+        bool foundRanking = false;
+        for (const auto& file : noGradeFiles) {
+            const std::string name = file.filename().u8string();
+            if (name.find("班级排名表") != std::string::npos) {
+                foundRanking = true;
+                expect(readAll(file).find("S2026006") == std::string::npos,
+                       "no-grade student is excluded from ranking report");
+            }
+        }
+        expect(foundRanking, "ranking report exists");
+
         fs::path logFile;
         sms::LogFilter exportFilter;
         exportFilter.userId = "admin";

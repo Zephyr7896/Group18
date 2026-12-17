@@ -90,7 +90,7 @@ struct StudentReport {
     double total = 0.0;
     double average = 0.0;
     double gpa = 0.0;
-    int classStudentCount = 0;
+    int classStudentCount = 0; // 参与总分/平均分排名的学生数（未录入成绩者不计入）
     std::size_t totalRank = 0;
     std::size_t averageRank = 0;
 };
@@ -126,8 +126,9 @@ public:
     bool setGrade(const std::string& studentId, const std::string& courseId,
                   double score, std::string* error = nullptr);
 
-    // 名次按当前展示顺序编号（降序时最高分为第 1，升序时最低分为第 1）。
-    // 总分/平均分排名包含全班学生，未录入成绩按 0 参与；单科只包含已录入该科的学生。
+    // 名次按当前展示顺序编号（降序时最高分为第 1，升序时最低分为第 1）；
+    // 同分同名次，同分按学号排序。
+    // 总分/平均分只包含至少有一门已录入成绩的学生；单科只包含已录入该科的学生。
     bool rankClass(const std::string& classId, RankMode mode,
                    const std::string& courseId, bool ascending,
                    std::vector<RankRow>& rows, std::string* error = nullptr) const;

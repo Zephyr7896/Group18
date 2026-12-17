@@ -318,20 +318,23 @@ std::string buildRankingReport(const SchoolClass& item,
     out << "# 班级排名表\n";
     out << "生成时间：" << currentTimestamp() << "\n";
     out << "班级：" << item.id << "（" << item.name << "）\n";
-    out << "说明：同分同名次，未录入课程不计入排名。\n\n";
+    out << "说明：同分同名次，未录入课程不计入总分和平均分；未录入任何成绩的学生不参与总分/平均分排名。\n\n";
 
     std::map<std::string, std::string> names;
     std::vector<std::pair<std::string, double>> totalValues;
     std::vector<std::pair<std::string, double>> averageValues;
+    std::vector<StudentStat> ranked;
     for (const auto& stat : stats) {
         names[stat.student->id()] = stat.student->name();
+        if (stat.scores.empty()) continue;
         totalValues.emplace_back(stat.student->id(), stat.total);
         averageValues.emplace_back(stat.student->id(), stat.average);
+        ranked.push_back(stat);
     }
     const auto totalRanks = rankStudents(totalValues);
     const auto averageRanks = rankStudents(averageValues);
 
-    std::vector<StudentStat> sorted = stats;
+    std::vector<StudentStat> sorted = ranked;
     std::sort(sorted.begin(), sorted.end(), [](const StudentStat& left, const StudentStat& right) {
         if (!sameScore(left.total, right.total)) return left.total > right.total;
         if (!sameScore(left.average, right.average)) return left.average > right.average;
@@ -339,11 +342,15 @@ std::string buildRankingReport(const SchoolClass& item,
     });
 
     out << "## 总分/平均分排名\n";
-    out << "总分名次 | 平均分名次 | 学号 | 姓名 | 总分 | 平均分\n";
-    for (const auto& stat : sorted) {
-        out << totalRanks.at(stat.student->id()) << " | " << averageRanks.at(stat.student->id())
-            << " | " << stat.student->id() << " | " << stat.student->name() << " | "
-            << formatNumber(stat.total) << " | " << formatNumber(stat.average) << "\n";
+    if (sorted.empty()) {
+        out << "暂无已录入成绩的学生，无法生成总分/平均分排名。\n";
+    } else {
+        out << "总分名次 | 平均分名次 | 学号 | 姓名 | 总分 | 平均分\n";
+        for (const auto& stat : sorted) {
+            out << totalRanks.at(stat.student->id()) << " | " << averageRanks.at(stat.student->id())
+                << " | " << stat.student->id() << " | " << stat.student->name() << " | "
+                << formatNumber(stat.total) << " | " << formatNumber(stat.average) << "\n";
+        }
     }
 
     out << "\n## 单科排名\n";

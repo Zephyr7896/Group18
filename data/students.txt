@@ -1,1 +1,6 @@
-S01123|小明|男|二年级|01|12345678910
+# id|name|gender|grade|classId|phone|email
+S2026001|张三|男|2026|C01|13800001001|zhangsan@example.com
+S2026002|李四|女|2026|C01|13800001002|lisi@example.com
+S2026003|王五|男|2026|C01|13800001003|wangwu@example.com
+S2026004|赵六|女|2026|C01|13800001004|zhaoliu@example.com
+S2026005|孙七|男|2026|C02|13800001005|sunqi@example.com

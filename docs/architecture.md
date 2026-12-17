@@ -39,7 +39,7 @@ group18::GradeStatsService（成绩排名、班级统计、图表数据，已接
 - `ReportService`：学生/班级报表导出、批量成绩导入、日志导出、统一命名、备份恢复的统一入口。
 - `ConsoleApp`：只负责输入输出和菜单跳转，业务逻辑尽量放在服务层。
 - `src/group18/grade_stats.cpp`：成绩与统计模块的独立实现，已接入学生学业统计、教师/管理员排名、班级统计与图表菜单。
-- `src/group18/user_auth.cpp`：用户与权限模块的独立实现，已纳入构建和测试；主程序当前使用 `sms::AuthService` / `sms::AdminService` 中的同等登录与账号管理能力。
+- `src/group18/user_auth.cpp`：用户与权限模块的独立实现，已纳入独立的 `sms_user_auth_test` 测试目标；主程序当前使用 `sms::AuthService` / `sms::AdminService` 中的同等登录与账号管理能力，因此该模块不参与主程序运行。
 
 ## 3. 一次操作的流程
 

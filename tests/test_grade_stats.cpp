@@ -186,22 +186,25 @@ int main() {
 
         setAdmin();
 
-        // 3. 排名（名次按展示顺序编号）。
+        // 3. 排名（同分同名次；无成绩不参与）。
         std::vector<RankRow> rows;
         check(stats.rankClass("C01", RankMode::Total, "", false, rows, &error),
               "生成 C01 总分排名");
-        check(rows.size() == 4 && rows[0].studentId == "S001" &&
+        check(rows.size() == 3 && rows[0].studentId == "S001" &&
                   rows[0].rank == 1 && closeTo(rows[0].value, 165.0),
               "总分排名第一为 S001（165）");
-        check(rows.size() == 4 && rows[3].studentId == "S004" &&
-                  rows[3].rank == 4 && rows[3].value == 0.0,
-              "无成绩学生按 0 分参与总分排名");
+        check(rows.size() == 3 &&
+                  std::none_of(rows.begin(), rows.end(),
+                               [](const RankRow& row) { return row.studentId == "S004"; }) &&
+                  rows[2].studentId == "S003" && rows[2].rank == 3,
+              "无成绩学生不参与总分排名");
 
         check(stats.rankClass("C01", RankMode::Average, "", false, rows, &error),
               "生成 C01 平均分排名");
-        check(rows.size() == 4 && rows[0].studentId == "S001" &&
+        check(rows.size() == 3 && rows[0].studentId == "S001" &&
                   closeTo(rows[0].value, 82.5) && rows[1].studentId == "S002" &&
-                  closeTo(rows[1].value, 70.75) && rows[3].studentId == "S004",
+                  closeTo(rows[1].value, 70.75) && rows[2].studentId == "S003" &&
+                  closeTo(rows[2].value, 69.0),
               "平均分排名顺序与数值正确");
 
         check(stats.rankClass("C01", RankMode::SingleCourse, "C101", false,
@@ -219,6 +222,18 @@ int main() {
                   rows[0].value == 58.0 && rows[0].rank == 1 &&
                   rows[2].studentId == "S001" && rows[2].rank == 3,
               "升序时按低到高排序并依次编号");
+
+        check(stats.setGrade("S003", "C101", 81.5, &error),
+              "临时设置 S003 与 S002 同分");
+        check(stats.rankClass("C01", RankMode::SingleCourse, "C101", false,
+                              rows, &error) &&
+                  rows.size() == 3 && rows[0].studentId == "S001" &&
+                  rows[0].rank == 1 && rows[1].studentId == "S002" &&
+                  rows[1].rank == 2 && rows[2].studentId == "S003" &&
+                  rows[2].rank == 2,
+              "同分同名次并按学号排序");
+        check(stats.setGrade("S003", "C101", 58.0, &error),
+              "恢复 S003 高数为 58");
 
         check(stats.rankClass("C01", RankMode::SingleCourse, "C103", false,
                               rows, &error) &&
@@ -274,7 +289,7 @@ int main() {
               "S001 总分与平均分正确");
         check(closeTo(report.gpa, (4.0 * 4.0 + 2.0 * 2.0) / 6.0),
               "S001 学分加权绩点正确");
-        check(report.classStudentCount == 4 && report.totalRank == 1 &&
+        check(report.classStudentCount == 3 && report.totalRank == 1 &&
                   report.averageRank == 1,
               "S001 班级总分、平均分排名正确");
         check(report.courses.size() == 2 &&
@@ -289,9 +304,9 @@ int main() {
         check(stats.studentReport("S004", report, &error),
               "查询无成绩学生 S004");
         check(report.gradedCount == 0 && report.total == 0.0 &&
-                  report.gpa == 0.0 && report.totalRank == 4 &&
-                  report.averageRank == 4,
-              "无成绩学生显示 0 分并参与排名");
+                  report.gpa == 0.0 && report.totalRank == 0 &&
+                  report.averageRank == 0 && report.classStudentCount == 3,
+              "无成绩学生不参与排名");
         check(stats.studentReport("S005", report, &error),
               "查询 C02 学生 S005");
         check(report.classStudentCount == 1 && report.totalRank == 1 &&

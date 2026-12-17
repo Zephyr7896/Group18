@@ -52,13 +52,28 @@ int scoreBand(double score) {
     return 4;
 }
 
-// 按分数从高到低排序后，返回目标学生所在位置 + 1。
+bool sameScore(double left, double right) {
+    return std::fabs(left - right) < 1e-9;
+}
+
+// 按分数从高到低排序（同分按学号排序），同分同名次，返回目标学生名次。
 std::size_t rankOf(std::vector<std::pair<std::string, double>> items,
                    const std::string& target) {
-    std::sort(items.begin(), items.end(),
-              [](const auto& a, const auto& b) { return a.second > b.second; });
-    for (std::size_t i = 0; i < items.size(); ++i)
-        if (items[i].first == target) return i + 1;
+    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+        if (!sameScore(a.second, b.second)) return a.second > b.second;
+        return a.first < b.first;
+    });
+    std::size_t rank = 0;
+    double previous = 0.0;
+    bool hasPrevious = false;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (!hasPrevious || !sameScore(items[i].second, previous)) {
+            rank = i + 1;
+            previous = items[i].second;
+            hasPrevious = true;
+        }
+        if (items[i].first == target) return rank;
+    }
     return 0;
 }
 
@@ -215,13 +230,16 @@ void printStudentReport(const StudentReport& report) {
                   << formatNumber(course.credits, 1) << "\t" << course.rank << " / "
                   << course.rankTotal << "\n";
     }
-    if (report.gradedCount == 0) std::cout << "暂无成绩记录。\n";
     std::cout << "总分：" << formatNumber(report.total, 1)
               << "  平均分：" << formatNumber(report.average, 1)
               << "  绩点：" << formatNumber(report.gpa, 2) << "\n";
-    std::cout << "班级总分排名：" << report.totalRank << " / " << report.classStudentCount
-              << "  班级平均分排名：" << report.averageRank << " / "
-              << report.classStudentCount << "\n";
+    if (report.gradedCount == 0) {
+        std::cout << "暂无成绩记录，未参与班级总分/平均分排名。\n";
+    } else {
+        std::cout << "班级总分排名：" << report.totalRank << " / " << report.classStudentCount
+                  << "  班级平均分排名：" << report.averageRank << " / "
+                  << report.classStudentCount << "\n";
+    }
 }
 
 } // namespace
@@ -426,20 +444,28 @@ bool GradeStatsService::rankClass(const std::string& classId, RankMode mode,
                     ++count;
                 }
             }
-            value = mode == RankMode::Total
-                ? total
-                : (count == 0 ? 0.0 : total / count);
+            if (count == 0) continue;
+            value = mode == RankMode::Total ? total : total / count;
         }
         entries.push_back({student.id, student.name, value});
     }
 
-    // 按当前展示顺序编号。
+    // 降序/升序排序；同分按学号排序，并赋予相同名次。
     std::sort(entries.begin(), entries.end(), [&](const Entry& a, const Entry& b) {
-        return ascending ? a.value < b.value : a.value > b.value;
+        if (!sameScore(a.value, b.value)) return ascending ? a.value < b.value : a.value > b.value;
+        return a.studentId < b.studentId;
     });
     rows.reserve(entries.size());
+    std::size_t rank = 0;
+    double previous = 0.0;
+    bool hasPrevious = false;
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        rows.push_back({i + 1, entries[i].studentId, entries[i].name, entries[i].value});
+        if (!hasPrevious || !sameScore(entries[i].value, previous)) {
+            rank = i + 1;
+            previous = entries[i].value;
+            hasPrevious = true;
+        }
+        rows.push_back({rank, entries[i].studentId, entries[i].name, entries[i].value});
     }
     return true;
 }
@@ -553,7 +579,6 @@ bool GradeStatsService::studentReport(const std::string& studentId,
     if (std::none_of(peers.begin(), peers.end(),
                      [&](const StudentInfo& student) { return student.id == studentId; }))
         peers.push_back(target);
-    report.classStudentCount = static_cast<int>(peers.size());
 
     std::vector<std::pair<std::string, double>> totalItems;
     std::vector<std::pair<std::string, double>> averageItems;
@@ -567,9 +592,11 @@ bool GradeStatsService::studentReport(const std::string& studentId,
                 ++count;
             }
         }
+        if (count == 0) continue;
         totalItems.push_back({peer.id, total});
-        averageItems.push_back({peer.id, count == 0 ? 0.0 : total / count});
+        averageItems.push_back({peer.id, total / count});
     }
+    report.classStudentCount = static_cast<int>(totalItems.size());
     report.totalRank = rankOf(totalItems, studentId);
     report.averageRank = rankOf(averageItems, studentId);
 
