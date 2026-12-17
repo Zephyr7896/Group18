@@ -291,7 +291,14 @@ namespace {
         return fields;
     }
 
-    // Standalone SHA-256 keeps passwords out of the text data files without extra libraries.
+    // ==================== 用户与权限模块：密码学基础设施 ====================
+    // 负责人：彭子轩（25531017），对应分工 S1/T1 账号与登录、A1 账号管理、A2 权限、C1 登录锁定。
+    //
+    // sha256：手写 SHA-256 摘要算法（不依赖任何第三方库，保证工程可离线编译）。
+    // 作用是把任意字符串压成固定 64 位十六进制摘要，用于密码不可逆存储。
+    // 为什么不用明文：accounts.txt 是纯文本文件，若直接存密码，任何人打开都能看到，
+    //   所以只存「加盐后的哈希值」，登录时重新计算哈希再比对，无法从文件反推原密码。
+    // 算法流程：填充消息 -> 按 512 位分块 -> 64 轮压缩函数 -> 拼接 8 个状态字输出。
     string sha256(const string& input) {
         static const uint32_t k[64] = {
             0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -339,6 +346,9 @@ namespace {
         return out.str();
     }
 
+    // makeSalt：为每个账号生成一段随机「盐值」。
+    // 盐的作用是让两个密码相同的人得到不同的哈希，防止用彩虹表/字典批量撞库。
+    // 这里用系统随机源 random_device 播种 mt19937_64，生成两个 64 位随机数拼成十六进制字符串。
     string makeSalt() {
         random_device rd;
         mt19937_64 gen(rd());
@@ -348,12 +358,20 @@ namespace {
         return out.str();
     }
 
+    // passwordDigest：全系统唯一的密码哈希口径 = SHA256(盐 + ":" + 密码)。
+    // 登录校验、改密、管理员重置密码、批量导入都调用这个函数，保证格式一致；
+    // 只要口径统一，存在文件里的 digest 才能被任何入口正确验证。
     string passwordDigest(const string& salt, const string& password) {
         return sha256(salt + ":" + password);
     }
 
+    // Role：三类角色枚举，是权限模型（A2）的基础。
+    //   Student 只读本人数据；Teacher 只能操作本班；Admin 全局管理。
     enum class Role { Student, Teacher, Admin };
 
+    // roleName / roleCode / parseRole：角色在「界面显示」「文件存储」「文件读取」之间的转换。
+    // roleName 用于菜单和日志里的中文显示；roleCode 把枚举写成 accounts.txt 里的英文标记；
+    // parseRole 是逆过程，读文件时把英文标记还原成枚举。
     string roleName(Role role) {
         if (role == Role::Student) return "学生";
         if (role == Role::Teacher) return "教师";
@@ -372,15 +390,18 @@ namespace {
         return Role::Admin;
     }
 
+    // Account：一个登录账号在内存中的完整状态，对应 accounts.txt 的一行（共 8 个字段）。
+    // 字段与文件行一一对应，顺序不能随意变动，否则读写会错位：
+    //   账号|角色|salt|digest|是否启用|关联学号|连续失败次数|是否锁定
     struct Account {
-        string username;
-        Role role = Role::Student;
-        string salt;
-        string digest;
-        bool enabled = true;
-        string studentId;
-        int failedAttempts = 0;   // 连续登录失败次数（C1）
-        bool locked = false;      // 是否被锁定（C1）
+        string username;          // 登录账号名（唯一标识，作为 accounts 这个 map 的 key）
+        Role role = Role::Student;// 角色：决定能进哪个菜单、能访问哪些数据
+        string salt;              // 随机盐（配合 digest 验证密码，不存明文）
+        string digest;            // 密码摘要 = sha256(salt:密码)
+        bool enabled = true;      // 启用状态；管理员禁用后该账号立即无法登录
+        string studentId;         // 学生账号专属：关联的学号，用于把账号和学生档案绑起来
+        int failedAttempts = 0;   // C1：连续登录失败次数，达到 3 次就锁定（成功登录会清零）
+        bool locked = false;      // C1：锁定标记；为 true 时即使密码正确也拒绝登录，需管理员解锁
     };
 
     struct Student {
@@ -410,11 +431,14 @@ namespace {
         vector<LogEntry> logs;
         string currentUser;
 
+        // me：返回当前登录账号的可写指针；未登录或账号已失效时返回 nullptr。
+        // 改密等「修改当前用户自身」的操作都通过它拿到 Account，调用方必须先判空。
         Account* me() {
             auto it = accounts.find(currentUser);
             return it == accounts.end() ? nullptr : &it->second;
         }
 
+        // currentRoleName：当前登录者的角色中文名，主要用于日志里的「身份」字段。
         string currentRoleName() const {
             auto it = accounts.find(currentUser);
             return it == accounts.end() ? "未知" : roleName(it->second.role);
@@ -446,6 +470,10 @@ namespace {
             return rows;
         }
 
+        // saveAccounts：把内存中的账号表整体写回 data/accounts.txt。
+        // 每次账号状态变化（新增/删除/禁用/改密/登录失败计数/解锁）都会调用它，
+        // 这样「重启后状态保持」的验收点才能成立——内存数据必须落盘。
+        // 注意字段顺序必须与 load() 读取顺序一致，且 C1 的两个新字段放在最后。
         void saveAccounts() {
             vector<vector<string>> rows;
             for (const auto& item : accounts) {
@@ -487,6 +515,12 @@ namespace {
             writeLines("logs.txt", rows);
         }
 
+        // load：程序启动时把 data 目录下所有文本文件读进内存（构造函数里调用一次）。
+        // 账号部分要点：
+        //   1) 只接受角色是 student/teacher/admin 的合法行，脏数据直接跳过，避免非法账号混入；
+        //   2) 兼容旧文件：早期 accounts.txt 只有 6 字段，第 7/8 字段缺失时按 0/false 处理；
+        //   3) 加锁防绕过：若失败次数已经 >=3（哪怕文件里 locked 被手改成 0），仍强制视为锁定，
+        //      这样学生无法通过编辑文本文件绕过 C1 锁定。
         void load() {
             fs::create_directories(root);
             for (const auto& r : readLines("accounts.txt")) if (r.size() >= 6 && (r[1] == "student" || r[1] == "teacher" || r[1] == "admin")) {
@@ -515,6 +549,8 @@ namespace {
             }
             for (const auto& r : readLines("logs.txt")) if (r.size() >= 5)
                 logs.push_back({ r[0],r[1],r[2],r[3],r[4] });
+            // 首次启动引导：若 accounts.txt 没有任何账号，自动创建超级管理员 admin/admin123。
+            // 否则新用户第一次打开程序没有任何账号可登录，系统无法自助注册（账号一律由管理员创建）。
             if (accounts.empty()) {
                 const string salt = makeSalt();
                 accounts["admin"] = Account{ "admin",Role::Admin,salt,passwordDigest(salt,"admin123"),true,"",0,false };
@@ -523,6 +559,10 @@ namespace {
             }
         }
 
+        // logAction：统一的操作日志写入口（日志体系由王斯宁定义格式，各模块都调用它）。
+        // 登录成功/失败、账号增删改、改密、解锁等事件都通过这里落盘到 logs.txt。
+        // 账号未登录时（如登录失败）username 记为「未登录」，真实尝试的账号写在 detail 里，
+        // 既不泄露账号是否存在，又能追溯本次尝试。
         void logAction(const string& action, const string& detail = "") {
             logs.push_back({ nowText(),currentUser.empty() ? "未登录" : currentUser,currentRoleName(),action,detail });
             saveLogs();
@@ -532,11 +572,22 @@ namespace {
             saveAccounts(); saveStudents(); saveClasses(); saveSubjects(); saveGrades(); saveLogs();
         }
 
+        // ==================== 权限校验（A2）====================
+        // 设计原则：菜单层按角色显示入口（学生看不到账号管理），服务层再做二次校验。
+        // 即使有人绕过菜单直接调用函数，权限函数也会拒绝，避免越权。
+        //
+        // isTeacherOf：判断 username 是不是 classId 这个班的班主任。
+        // 班级数据里用 teacherUsername 记录班主任，这是「教师只能操作本班」判定的依据。
         bool isTeacherOf(const string& username, const string& classId) const {
             auto it = classes.find(classId);
             return it != classes.end() && it->second.teacherUsername == username;
         }
 
+        // classIdsInScope：返回当前账号「有权访问的班级编号集合」，是很多功能的统一入口。
+        //   管理员 -> 所有班级；
+        //   教师   -> 仅自己担任班主任的班级；
+        //   学生   -> 仅自己档案所属的班级（通过 studentId 找到学生档案再取 classId）。
+        // 上层菜单（选班级列表、成绩管理、排名、统计）都基于它过滤，确保看不到范围外的班级。
         vector<string> classIdsInScope() const {
             vector<string> ids;
             auto it = accounts.find(currentUser);
@@ -554,6 +605,12 @@ namespace {
             return ids;
         }
 
+        // canAccessStudent：服务层二次校验的核心——判断当前账号能否访问某个学生档案。
+        // 三条规则对应三类角色（未登录/账号不存在/学生不存在一律拒绝）：
+        //   管理员 -> 放行任意学生；
+        //   教师   -> 只有该学生属于自己带的班才放行（调用 isTeacherOf）；
+        //   学生   -> 只有 studentId 等于自己关联学号才放行，即「只看本人」。
+        // 学生信息查询、成绩录入/查看、档案编辑等入口都应先调用它。
         bool canAccessStudent(const string& studentId) const {
             auto a = accounts.find(currentUser);
             auto s = students.find(studentId);
@@ -730,11 +787,18 @@ namespace {
             saveSubjects(); saveGrades(); logAction("删除科目", code); cout << "科目及关联成绩已删除。\n";
         }
 
+        // ==================== 账号管理（A1，仅管理员可用）====================
+        // accountList：列出所有账号。额外显示「失败次数/锁定」两列，方便管理员
+        // 现场看到哪个账号因 C1 被锁、需要解锁。
         void accountList() const {
             cout << "\n账号\t角色\t状态\t失败次数\t锁定\t关联学号\n";
             for (const auto& item : accounts)cout << item.first << "\t" << roleName(item.second.role) << "\t" << (item.second.enabled ? "启用" : "禁用") << "\t" << item.second.failedAttempts << "\t" << (item.second.locked ? "是" : "否") << "\t" << item.second.studentId << "\n";
         }
 
+        // addAccount：管理员新增账号。系统不开放自助注册，所有账号都由管理员创建。
+        // 校验点：账号名非空且不重复；学生账号必须关联「已存在」的学生档案，
+        // 且一个学生只能有一个登录账号（防止一人多号）；初始密码至少 6 位。
+        // 密码经 makeSalt + passwordDigest 加盐哈希后才写入，不保存明文。
         void addAccount() {
             Account a; a.username = ask("新账号：");
             if (a.username.empty() || accounts.count(a.username)) { cout << "账号不能为空或已存在。\n"; return; }
@@ -752,6 +816,14 @@ namespace {
             saveAccounts(); logAction("新增账号", a.username + " " + roleName(a.role)); cout << "账号已创建。\n";
         }
 
+        // manageAccount：对单个账号做重置密码/启停/删除/解锁。
+        // 保护规则（验收常问）：
+        //   1) 不能禁用或删除「当前正在使用」的账号，避免把自己锁在系统外；
+        //   2) 不能删除/禁用最后一个启用的管理员，否则系统再无人能管理；
+        //   3) 删除教师账号时，顺带清空其担任班主任的班级字段，避免班级指向不存在的账号（引用完整性）；
+        //   4) 重置密码固定为 123456，并同时解锁、清零失败次数——这正是 C1 里管理员解救被锁账号的方式之一；
+        //   5) 解锁（选项4）只清锁定状态与计数，不改密码。
+        // 每次操作后 saveAccounts 落盘并 logAction 记日志。
         void manageAccount() {
             const string name = ask("账号："); auto it = accounts.find(name);
             if (it == accounts.end()) { cout << "未找到账号。\n"; return; }
@@ -772,6 +844,10 @@ namespace {
             }
         }
 
+        // batchImportAccounts：从 TXT 批量导入账号（A1 的批量能力）。
+        // 文件每行格式：账号|student或teacher|初始密码|学生学号（教师学号留空），# 开头为注释。
+        // 逐行校验并报出行号：字段数、账号重复、密码长度、角色合法、学生档案存在、学号是否已绑账号。
+        // 合法行创建账号（同样加盐哈希），最后一次性落盘并记录成功/失败行数。
         void batchImportAccounts() {
             const string path = ask("账号文件路径（每行：账号|student或teacher|初始密码|学生学号；教师学号留空）：");
             ifstream in(fs::u8path(path).str().c_str(), ios::binary);
@@ -796,6 +872,9 @@ namespace {
             cout << "批量导入完成：成功 " << ok << " 行，失败 " << bad << " 行。\n";
         }
 
+        // batchDisableOrDeleteAccounts：按逗号分隔的账号列表批量禁用或删除。
+        // 安全约束：只处理学生/教师账号（跳过管理员），且跳过当前登录账号；
+        // 删除教师时同样清理班主任引用。变更结果一次性落盘并记日志。
         void batchDisableOrDeleteAccounts() {
             cout << "1. 批量禁用学生/教师账号  2. 批量删除学生/教师账号\n";
             const int mode = readInt("选择：", 1, 2);
@@ -820,6 +899,9 @@ namespace {
             cout << "已处理 " << changed << " 个账号。\n";
         }
 
+        // resetAllPasswords：一键把所有账号密码重置为 123456（危险操作，需二次确认）。
+        // 由于重置会同时解锁并清零失败次数，所以也能作为「批量解救被锁账号」的手段。
+        // 每个账号都重新生成盐，避免重置后多个账号哈希相同。
         void resetAllPasswords() {
             if (!confirm("将所有账号密码重置为 123456，确认继续？"))return;
             for (auto& item : accounts) { item.second.salt = makeSalt(); item.second.digest = passwordDigest(item.second.salt, "123456"); item.second.failedAttempts = 0; item.second.locked = false; }
@@ -827,8 +909,13 @@ namespace {
             cout << "全部账号密码已重置为 123456。请通知用户首次登录后修改。\n";
         }
 
+        // ==================== 修改密码（S1/T1）====================
+        // changePassword：当前登录者修改自己的密码，三类角色菜单都有入口。
+        // 校验顺序：原密码正确 -> 新密码至少 6 位 -> 两次输入一致。
+        // 全部通过后重新加盐生成摘要并落盘，因此重启后新密码仍生效；
+        // 同时清零失败次数与锁定，保证改密后账号处于可用状态。
         void changePassword() {
-            auto* a = me(); if (!a)return;
+            auto* a = me(); if (!a)return;   // 必须先拿到当前账号，未登录直接返回
             const string old = ask("当前密码：");
             if (passwordDigest(a->salt, old) != a->digest) { cout << "当前密码不正确。\n"; logAction("修改密码失败", "当前密码错误"); return; }
             const string next = ask("新密码（至少6位）：");
@@ -1055,6 +1142,12 @@ namespace {
             logAction("导出操作日志", file.str()); cout << "已导出：" << file.str() << "\n";
         }
 
+        // ==================== 登录记录（S1）====================
+        // viewLogs：查看操作日志，支持关键词检索。
+        // ownOnly 参数实现角色隔离：
+        //   true  -> 学生菜单调用，只显示 username 等于自己、且操作以「登录」开头的记录，
+        //            即学生只能看自己的登录/登录失败历史，看不到别人也看不到成绩等敏感操作；
+        //   false -> 管理员调用，可查看全部日志（含登录、账号管理、清空等）。
         void viewLogs(bool ownOnly) const {
             const string query = ask("检索关键词（留空查看全部）：");
             int shown = 0;
@@ -1143,6 +1236,8 @@ namespace {
             }
         }
 
+        // accountManagement：管理员专属的账号管理子菜单，只由 adminMenu 的选项 1 进入。
+        // 学生/教师菜单没有这个入口，构成菜单层的角色隔离；选项 3 内含 C1 的解锁功能。
         void accountManagement() {
             while (true) {
                 cout << "\n账号管理：1. 列表  2. 新增账号  3. 重置/禁用/删除/解锁账号  4. 批量导入/批量禁用删除  5. 重置所有账号密码  0. 返回\n";
@@ -1202,44 +1297,60 @@ namespace {
             }
         }
 
+        // ==================== 登录（S1/T1 + C1 核心）====================
+        // login：整个认证入口，串起账号校验、三次失败锁定和角色分流。
+        // 流程：查账号 -> 启用状态 -> 锁定状态 -> 密码校验 -> 按角色进菜单。
+        // 一个关键技巧：进入函数先把 currentUser 清空，写「登录失败」日志时 username 记为「未登录」，
+        //   失败详情里再带上被尝试的账号；校验通过或返回前再恢复 old。
+        //   这样日志既能追溯尝试，又不会在失败时误把权限赋给尝试者。
         void login() {
             const string username = ask("账号："); const string password = ask("密码：");
             auto it = accounts.find(username);
             const string old = currentUser; currentUser = "";
+            // 账号不存在：给出与其他失败相同的提示，避免暴露「账号是否存在」。
             if (it == accounts.end()) {
                 logAction("登录失败", username + "（账号不存在）"); currentUser = old; cout << "账号、密码错误或账号已禁用。\n"; return;
             }
             Account& a = it->second;
+            // 被管理员禁用的账号直接拒绝，不计入失败次数。
             if (!a.enabled) {
                 logAction("登录失败", username + "（账号已禁用）"); currentUser = old; cout << "账号、密码错误或账号已禁用。\n"; return;
             }
+            // C1：已锁定的账号，即使密码正确也拒绝，提示联系管理员解锁。
             if (a.locked) {
                 logAction("登录失败", username + "（账号已锁定）"); currentUser = old;
                 cout << "账号已锁定，请联系管理员解锁或重置密码。\n"; return;
             }
+            // 密码错误：累加失败次数，第 3 次触发锁定。
             if (passwordDigest(a.salt, password) != a.digest) {
-                ++a.failedAttempts;
-                const bool justLocked = a.failedAttempts >= 3;
-                if (justLocked) a.locked = true;
-                saveAccounts();
+                ++a.failedAttempts;                       // 失败次数 +1
+                const bool justLocked = a.failedAttempts >= 3;  // 达到 3 次即为本次刚刚锁定
+                if (justLocked) a.locked = true;          // 置锁定标记
+                saveAccounts();                           // 立即落盘：重启后无法绕过锁定
                 logAction("登录失败", username + "（第 " + to_string(a.failedAttempts) + " 次失败" + (justLocked ? "，账号已锁定" : "") + "）");
-                currentUser = old;
+                currentUser = old;                        // 恢复登录前的用户状态
                 cout << (justLocked ? "连续 3 次登录失败，账号已锁定，请联系管理员。"
                                     : "账号或密码错误，还可尝试 " + to_string(3 - a.failedAttempts) + " 次。") << "\n";
                 return;
             }
+            // 密码正确：清零失败次数与锁定标记（成功登录即解除计数，但不改密码）。
             const bool hadFailures = a.failedAttempts != 0;
             a.failedAttempts = 0;
             a.locked = false;
-            if (hadFailures) saveAccounts();
+            if (hadFailures) saveAccounts();              // 只有确实改过计数才写盘，减少无谓 IO
             currentUser = username; logAction("登录成功", roleName(a.role));
             cout << "欢迎，" << username << "（" << roleName(a.role) << "）。\n";
+            // 角色菜单分流：管理员进全功能菜单，教师进本班菜单，学生进只读菜单（A2 菜单层隔离）。
             if (a.role == Role::Admin)adminMenu();
             else if (a.role == Role::Teacher)teacherMenu();
             else studentMenu();
-            logAction("退出登录"); currentUser = "";
+            logAction("退出登录"); currentUser = "";       // 退出时清空当前用户，防止会话残留
         }
 
+        // ==================== 角色菜单（A2 菜单层隔离）====================
+        // adminMenu：管理员拥有全部 11 项功能。
+        // 选项 1 账号管理（含 C1 解锁）、选项 9 日志（可查看全部/导出/清空）、选项 11 修改密码，
+        // 都属于彭子轩负责的入口；其余为其他成员模块。选 0 退出登录回到主界面。
         void adminMenu() {
             while (true) {
                 cout << "\n=== 超级管理员 ===\n1. 账号管理\n2. 班级管理\n3. 学生档案管理\n4. 科目管理\n5. 成绩管理\n6. 排名\n7. 统计与图表\n8. 批量导入/数据导出\n9. 操作日志\n10. 数据备份/恢复\n11. 修改密码\n0. 退出登录\n";
@@ -1253,6 +1364,9 @@ namespace {
             }
         }
 
+        // teacherMenu：教师菜单，只暴露与本班教学相关的功能，没有账号管理/日志入口。
+        // 这里所有涉及班级/学生的数据操作，服务层都会经 classIdsInScope / canAccessStudent 过滤，
+        // 保证教师看不到也改不了外班数据。选项 7 修改密码属于用户模块。
         void teacherMenu() {
             while (true) {
                 cout << "\n=== 教师/班主任 ===\n1. 学生信息管理\n2. 成绩录入与修改\n3. 排名管理\n4. 班级统计与图表\n5. 批量导入成绩\n6. 导出班级数据\n7. 修改密码\n0. 退出登录\n";
@@ -1263,6 +1377,9 @@ namespace {
             }
         }
 
+        // studentMenu：学生菜单，只读为主，没有任何管理入口。
+        // 选项 4 查看个人登录记录（viewLogs(true) 只看自己）和选项 5 修改密码属于用户模块；
+        // 学生能访问的数据范围由 canAccessStudent 限制为「仅本人」，无法查看他人档案。
         void studentMenu() {
             while (true) {
                 cout << "\n=== 学生 ===\n1. 查看个人信息与成绩\n2. 查看学业统计与排名\n3. 导出个人成绩报表\n4. 查看个人登录记录\n5. 修改密码\n0. 退出登录\n";
