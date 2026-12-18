@@ -1,3 +1,20 @@
+/*
+ * DataStore.cpp —— 文本数据仓库的实现
+ *
+ * 职责：
+ *   1. 启动时判断是否需要生成演示数据（loadOrCreate）；
+ *   2. 从 data/*.txt 读取六张核心表（load + loadUsers/loadStudents/...）；
+ *   3. 校验字段、范围、重复 id 和跨表引用关系（validate）；
+ *   4. 把内存中的六张表写回文本文件（save）。
+ *
+ * 数据文件采用“一行一条记录、字段用 | 分隔、# 开头为说明/注释”的格式。
+ * xxxLines_ 保存每个 id 或每条成绩在源文件中的行号，校验出错时可以定位到
+ * “文件 + 行号 + 原因”。
+ *
+ * 阅读顺序建议：
+ *   loadOrCreate -> load -> loadXxx -> validate -> save。
+ */
+
 #include "sms/storage/DataStore.hpp"
 
 #include "sms/PasswordHasher.hpp"
@@ -12,6 +29,7 @@
 namespace sms {
 namespace {
 
+// 去掉字段两端的空白；读取文本表时先 trim，可以容忍行尾空格或 CRLF。
 std::string trim(const std::string& text) {
     std::size_t begin = 0;
     while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin]))) ++begin;
@@ -20,6 +38,7 @@ std::string trim(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
+// 按分隔符切分一行，并对每一列做 trim；结果中会保留空字段，便于发现缺失列。
 std::vector<std::string> split(const std::string& line, char delimiter) {
     std::vector<std::string> fields;
     std::size_t start = 0;
@@ -35,6 +54,7 @@ std::vector<std::string> split(const std::string& line, char delimiter) {
     return fields;
 }
 
+// 兼容 1/0 与 true/false，大小写不敏感；非法值返回 false。
 bool parseBool(const std::string& text, bool& value) {
     std::string lower = text;
     for (char& ch : lower) {
@@ -51,6 +71,7 @@ bool parseBool(const std::string& text, bool& value) {
     return false;
 }
 
+// 只接受 student/teacher/admin 三种角色编码，其他值返回 false 交给调用方报错。
 bool parseRole(const std::string& text, Role& role) {
     if (text == "student") {
         role = Role::Student;
@@ -67,6 +88,7 @@ bool parseRole(const std::string& text, Role& role) {
     return false;
 }
 
+// 要求整个字段都能被解析成整数，避免 std::stoi 只读取前缀（例如 "12abc"）。
 bool parseIntStrict(const std::string& text, int& value) {
     try {
         std::size_t consumed = 0;
@@ -77,6 +99,7 @@ bool parseIntStrict(const std::string& text, int& value) {
     }
 }
 
+// 严格解析小数并检查 finite，拦截 "abc"、"12abc"、NaN、Inf 等非法数值。
 bool parseDoubleStrict(const std::string& text, double& value) {
     try {
         std::size_t consumed = 0;
@@ -87,6 +110,7 @@ bool parseDoubleStrict(const std::string& text, double& value) {
     }
 }
 
+// 六张核心表的文件名；loadOrCreate 用它们判断数据目录是否为空。
 const std::vector<std::string>& coreDataFileNames() {
     static const std::vector<std::string> files = {
         "users.txt", "students.txt", "teachers.txt", "classes.txt", "courses.txt", "grades.txt",
@@ -94,6 +118,7 @@ const std::vector<std::string>& coreDataFileNames() {
     return files;
 }
 
+// 把 id 或行号格式化成“文件名 第 N 行”，用于启动校验和保存校验的错误提示。
 std::string lineLabel(const char* file, const std::map<std::string, std::size_t>& lines,
                       const std::string& id) {
     const auto it = lines.find(id);
@@ -109,8 +134,17 @@ std::string lineLabel(const char* file, std::size_t line) {
 
 } // namespace
 
+// 只记录数据目录；真正的读取和校验由 loadOrCreate()/load() 完成。
 DataStore::DataStore(std::filesystem::path dataDir) : dataDir_(std::move(dataDir)) {}
 
+/*
+ * 启动入口：先创建目录，再判断是“首启空库”还是“已有数据”。
+ *
+ * 判断规则：
+ *   - 没有任何核心数据文件：空库，生成演示数据；
+ *   - users.txt 不存在但其他核心文件存在：拒绝生成演示数据，避免覆盖已有数据；
+ *   - 其余情况：读取现有数据并做 C3 启动校验。
+ */
 bool DataStore::loadOrCreate(std::string& error) {
     std::error_code ec;
     std::filesystem::create_directories(dataDir_, ec);
@@ -119,6 +153,7 @@ bool DataStore::loadOrCreate(std::string& error) {
         return false;
     }
 
+    // users.txt 可视为数据是否已经初始化过的标志。
     const bool hasUsers = std::filesystem::exists(dataDir_ / "users.txt", ec);
     if (ec) {
         error = "无法检查数据文件 users.txt：" + ec.message();
@@ -139,6 +174,7 @@ bool DataStore::loadOrCreate(std::string& error) {
                 return false;
             }
         }
+        // 空库：在内存中生成演示数据并写盘，随后继续走正常加载流程。
         seedDemoData();
         if (!save(error)) return false;
     }
@@ -146,6 +182,12 @@ bool DataStore::loadOrCreate(std::string& error) {
     return load(error);
 }
 
+/*
+ * 重新读取六张核心表，最后统一校验。
+ *
+ * 先清空所有容器和行号记录，避免上一次加载的数据或加载失败时的残留混入本次结果。
+ * 单表读取只检查本表语法；跨表引用关系留到 validate() 中处理，此时六张表已全部读入。
+ */
 bool DataStore::load(std::string& error) {
     users_.clear();
     students_.clear();
@@ -167,8 +209,12 @@ bool DataStore::load(std::string& error) {
     return validate(error);
 }
 
+/*
+ * 数据一致性校验（C3）。
+ * 启动和保存前都会调用，因此这里的检查不能依赖界面输入已经做过校验。
+ */
 bool DataStore::validate(std::string& error) const {
-    // 班级与班主任必须是双向一致的关系。
+    // 1) 教师管理的班级与班级班主任必须是双向一致的关系。
     for (const auto& [id, teacher] : teachers_) {
         if (teacher.managedClassId().empty()) continue;
         const auto classIt = classes_.find(teacher.managedClassId());
@@ -198,6 +244,7 @@ bool DataStore::validate(std::string& error) const {
         }
     }
 
+    // 2) 每个学生必须属于一个已经存在的班级。
     for (const auto& [id, student] : students_) {
         if (!classes_.count(student.classId())) {
             error = lineLabel("students.txt", studentLines_, id) + "：学生 " + id + " 的班级 "
@@ -206,7 +253,7 @@ bool DataStore::validate(std::string& error) const {
         }
     }
 
-    // 学生/教师档案必须与账号一一对应，账号角色必须匹配。
+    // 3) 学生/教师档案必须与同 id 的账号一一对应，账号角色必须匹配。
     for (const auto& [id, student] : students_) {
         const auto it = users_.find(id);
         if (it == users_.end() || it->second.role() != Role::Student) {
@@ -223,6 +270,7 @@ bool DataStore::validate(std::string& error) const {
             return false;
         }
     }
+    // 4) 账号自身字段合法性：失败次数不能为负；学生/教师账号必须有对应档案。
     for (const auto& [id, user] : users_) {
         if (user.failedAttempts() < 0) {
             error = lineLabel("users.txt", userLines_, id) + "：账号 " + id + " 的失败登录次数不能为负数";
@@ -238,6 +286,7 @@ bool DataStore::validate(std::string& error) const {
         }
     }
 
+    // 5) 课程学分必须大于 0。
     for (const auto& [id, course] : courses_) {
         if (!(course.credit > 0.0)) {
             error = lineLabel("courses.txt", courseLines_, id) + "：课程 " + id + " 的学分必须大于 0";
@@ -245,9 +294,12 @@ bool DataStore::validate(std::string& error) const {
         }
     }
 
+    // 6) 成绩：范围、学生/课程引用，以及同一学生同一课程不能重复。
+    // seenGrades 用 (studentId, courseId) 作为键，记录第一次出现的下标，用于查重。
     std::map<std::pair<std::string, std::string>, std::size_t> seenGrades;
     for (std::size_t i = 0; i < grades_.size(); ++i) {
         const auto& grade = grades_[i];
+        // gradeLines_ 与 grades_ 按下标一一对应；如果行号缺失就退化为只写文件名。
         const std::string where = i < gradeLines_.size() ? lineLabel("grades.txt", gradeLines_[i])
                                                          : std::string("grades.txt");
         if (!std::isfinite(grade.score) || grade.score < 0.0 || grade.score > 100.0) {
@@ -272,6 +324,15 @@ bool DataStore::validate(std::string& error) const {
     return true;
 }
 
+/*
+ * 把内存中的六张表重新写回文本文件。
+ *
+ * 保存前先校验，保证不会把不合法的内存状态写进文件；之后按
+ * users -> students -> teachers -> classes -> courses -> grades 的顺序覆盖写入。
+ *
+ * 注意：当前实现是逐文件覆盖，不是跨文件事务；如果中途磁盘写入失败，
+ * 可能出现前面几个文件已经更新、后面文件还是旧内容的情况。
+ */
 bool DataStore::save(std::string& error) const {
     std::string validationError;
     if (!validate(validationError)) {
@@ -286,6 +347,7 @@ bool DataStore::save(std::string& error) const {
         return false;
     }
 
+    // users.txt：账号、密码摘要、角色、启用状态、失败次数和锁定状态。
     {
         std::ofstream out(dataDir_ / "users.txt", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -304,6 +366,7 @@ bool DataStore::save(std::string& error) const {
         }
     }
 
+    // students.txt：学生档案，班级引用由 validate() 检查。
     {
         std::ofstream out(dataDir_ / "students.txt", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -322,6 +385,7 @@ bool DataStore::save(std::string& error) const {
         }
     }
 
+    // teachers.txt：教师档案及其管理班级。
     {
         std::ofstream out(dataDir_ / "teachers.txt", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -340,6 +404,7 @@ bool DataStore::save(std::string& error) const {
         }
     }
 
+    // classes.txt：班级档案与班主任账号。
     {
         std::ofstream out(dataDir_ / "classes.txt", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -357,6 +422,7 @@ bool DataStore::save(std::string& error) const {
         }
     }
 
+    // courses.txt：课程名称与学分。
     {
         std::ofstream out(dataDir_ / "courses.txt", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -373,6 +439,7 @@ bool DataStore::save(std::string& error) const {
         }
     }
 
+    // grades.txt：一行一条“学生-课程-成绩”记录。
     {
         std::ofstream out(dataDir_ / "grades.txt", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -392,6 +459,11 @@ bool DataStore::save(std::string& error) const {
     return true;
 }
 
+/*
+ * 在内存中构造一套演示数据。
+ * 生成 8 个账号、5 个学生、2 个教师、2 个班级、3 门课程和 15 条成绩；
+ * 只有当 loadOrCreate() 判断数据目录为空时才会调用，随后由 save() 写入文件。
+ */
 void DataStore::seedDemoData() {
     users_.clear();
     students_.clear();
@@ -406,6 +478,7 @@ void DataStore::seedDemoData() {
     courseLines_.clear();
     gradeLines_.clear();
 
+    // 创建账号时直接用哈希函数保存密码摘要，不保存明文密码。
     auto addUser = [this](const std::string& id, const std::string& password,
                           const std::string& name, Role role) {
         users_.emplace(id, User(id, hashPassword(id, password), name, role, true));
@@ -420,6 +493,7 @@ void DataStore::seedDemoData() {
     addUser("S2026004", "student123", "赵六", Role::Student);
     addUser("S2026005", "student123", "孙七", Role::Student);
 
+    // 班级和教师两边都要填对：classes.headTeacherId 与 teachers.managedClassId 必须一致。
     classes_.emplace("C01", SchoolClass{"C01", "计算机2601班", 2026, "T001"});
     classes_.emplace("C02", SchoolClass{"C02", "计算机2602班", 2026, "T002"});
 
@@ -441,6 +515,7 @@ void DataStore::seedDemoData() {
     courses_.emplace("M101", Course{"M101", "高等数学", 4.0});
     courses_.emplace("E101", Course{"E101", "大学英语", 3.0});
 
+    // 15 条成绩覆盖 5 个学生 × 3 门课程，便于测试总分、平均分、排名和统计。
     grades_ = {
         {"S2026001", "C101", 92.0},
         {"S2026001", "M101", 88.0},
@@ -460,6 +535,12 @@ void DataStore::seedDemoData() {
     };
 }
 
+/*
+ * 读取 users.txt。
+ * 支持旧 5 列格式（id/passwordHash/name/role/enabled）和当前 7 列格式
+ * （增加 failedAttempts、locked）。空行和 # 开头行跳过；任何字段不合法都立即报错并带行号。
+ * userLines_ 记录每个账号所在行，供后续跨表校验定位。
+ */
 bool DataStore::loadUsers(std::string& error) {
     std::ifstream in(dataDir_ / "users.txt");
     if (!in) {
@@ -475,6 +556,7 @@ bool DataStore::loadUsers(std::string& error) {
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
+        // 5 列是旧格式，7 列会多出失败次数和锁定标记。
         if (fields.size() != 5 && fields.size() != 7) {
             error = "users.txt 第 " + std::to_string(lineNo) + " 行字段数量不正确";
             return false;
@@ -499,6 +581,7 @@ bool DataStore::loadUsers(std::string& error) {
         }
         int failedAttempts = 0;
         bool locked = false;
+        // 旧格式没有这两个字段，默认按“0 次失败、未锁定”处理。
         if (fields.size() == 7) {
             if (!parseIntStrict(fields[5], failedAttempts) || failedAttempts < 0) {
                 error = "users.txt 第 " + std::to_string(lineNo) + " 行失败登录次数非法";
@@ -516,6 +599,10 @@ bool DataStore::loadUsers(std::string& error) {
     return true;
 }
 
+/*
+ * 读取 students.txt（7 列：id/name/gender/grade/classId/phone/email）。
+ * 这里只检查本表语法；班级是否存在、学生档案是否与账号对应，留给 validate() 统一处理。
+ */
 bool DataStore::loadStudents(std::string& error) {
     std::ifstream in(dataDir_ / "students.txt");
     if (!in) {
@@ -555,6 +642,10 @@ bool DataStore::loadStudents(std::string& error) {
     return true;
 }
 
+/*
+ * 读取 teachers.txt（6 列：id/name/gender/managedClassId/phone/email）。
+ * managedClassId 可以为空（暂未分配班级）；与班级的双向关系在 validate() 中检查。
+ */
 bool DataStore::loadTeachers(std::string& error) {
     std::ifstream in(dataDir_ / "teachers.txt");
     if (!in) {
@@ -589,6 +680,10 @@ bool DataStore::loadTeachers(std::string& error) {
     return true;
 }
 
+/*
+ * 读取 classes.txt（4 列：id/name/grade/headTeacherId）。
+ * headTeacherId 可以为空（暂未指定班主任）；班主任是否存在、是否双向一致在 validate() 中检查。
+ */
 bool DataStore::loadClasses(std::string& error) {
     std::ifstream in(dataDir_ / "classes.txt");
     if (!in) {
@@ -627,6 +722,10 @@ bool DataStore::loadClasses(std::string& error) {
     return true;
 }
 
+/*
+ * 读取 courses.txt（3 列：id/name/credit）。
+ * 课程 id 不能重复，学分必须能解析成大于 0 的有限小数。
+ */
 bool DataStore::loadCourses(std::string& error) {
     std::ifstream in(dataDir_ / "courses.txt");
     if (!in) {
@@ -665,6 +764,12 @@ bool DataStore::loadCourses(std::string& error) {
     return true;
 }
 
+/*
+ * 读取 grades.txt（3 列：studentId/courseId/score）。
+ * 这里检查行格式、成绩 0～100 和同一学生同一课程重复；学生/课程引用在后面的 validate() 中检查
+ * （validate 也会再次复核成绩范围和重复关系）。
+ * grades_ 是成绩记录数组，gradeLines_ 按下标保存每条成绩在文件中的行号。
+ */
 bool DataStore::loadGrades(std::string& error) {
     std::ifstream in(dataDir_ / "grades.txt");
     if (!in) {
@@ -675,6 +780,7 @@ bool DataStore::loadGrades(std::string& error) {
     gradeLines_.clear();
     std::string line;
     std::size_t lineNo = 0;
+    // seen 用于检测同一学生同一课程是否在文件中出现多次，并记住首次出现的行号。
     std::map<std::pair<std::string, std::string>, std::size_t> seen;
     while (std::getline(in, line)) {
         ++lineNo;
@@ -703,12 +809,15 @@ bool DataStore::loadGrades(std::string& error) {
             return false;
         }
         seen.emplace(key, lineNo);
+        // grades_ 与 gradeLines_ 同步 push，后面两个容器的下标一一对应。
         grades_.push_back(GradeRecord{fields[0], fields[1], score});
         gradeLines_.push_back(lineNo);
     }
     return true;
 }
 
+// 以下 findXxx() 是对外提供的按 id 查找接口；找不到时返回空指针。
+// 非 const 版本允许调用方修改对象，const 版本用于只读查询。
 User* DataStore::findUser(const std::string& id) {
     const auto it = users_.find(id);
     return it == users_.end() ? nullptr : &it->second;
@@ -759,6 +868,8 @@ const Course* DataStore::findCourse(const std::string& id) const {
     return it == courses_.end() ? nullptr : &it->second;
 }
 
+// 成绩保存在 vector 中，所以成绩查找按 (studentId, courseId) 线性扫描；
+// 在课程项目的数据规模下，这样实现简单且足够。
 GradeRecord* DataStore::findGrade(const std::string& studentId, const std::string& courseId) {
     for (auto& grade : grades_) {
         if (grade.studentId == studentId && grade.courseId == courseId) return &grade;
