@@ -5,14 +5,7 @@
  *   1. 启动时判断是否需要生成演示数据（loadOrCreate）；
  *   2. 从 data/*.txt 读取六张核心表（load + loadUsers/loadStudents/...）；
  *   3. 校验字段、范围、重复 id 和跨表引用关系（validate）；
- *   4. 把内存中的六张表写回文本文件（save）。
- *
- * 数据文件采用“一行一条记录、字段用 | 分隔、# 开头为说明/注释”的格式。
- * xxxLines_ 保存每个 id 或每条成绩在源文件中的行号，校验出错时可以定位到
- * “文件 + 行号 + 原因”。
- *
- * 阅读顺序建议：
- *   loadOrCreate -> load -> loadXxx -> validate -> save。
+ *   4. 把内存中的六张表写回文本文件（save）。。
  */
 
 #include "sms/storage/DataStore.hpp"
