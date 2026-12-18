@@ -21,11 +21,11 @@ public:
     // 只读取并校验已有数据，不自动生成演示数据。
     bool load(std::string& error);
     // 校验字段、范围和跨表引用关系；启动和保存时都会调用。
-    bool validate(std::string& error) const;
-    bool save(std::string& error) const;
+    bool validate(std::string& error) const;//合法性
+    bool save(std::string& error) const;//把内存数据写回文本文件
 
     const std::filesystem::path& dataDir() const noexcept { return dataDir_; }
-
+//成员变量，方便id查找
     std::map<std::string, User>& users() noexcept { return users_; }
     const std::map<std::string, User>& users() const noexcept { return users_; }
     std::map<std::string, Student>& students() noexcept { return students_; }
@@ -38,7 +38,7 @@ public:
     const std::map<std::string, Course>& courses() const noexcept { return courses_; }
     std::vector<GradeRecord>& grades() noexcept { return grades_; }
     const std::vector<GradeRecord>& grades() const noexcept { return grades_; }
-
+//find查找函数
     User* findUser(const std::string& id);
     const User* findUser(const std::string& id) const;
     Student* findStudent(const std::string& id);
