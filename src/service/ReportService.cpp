@@ -1,3 +1,19 @@
+/*
+ * ReportService.cpp —— 报表导出、批量导入成绩、日志导出、备份/恢复实现
+ *
+ * 代码结构：
+ *   1. 文件读写、路径清理、时间格式化、权限辅助；
+ *   2. 报表内容生成（学生信息、成绩单、排名表、统计表）；
+ *   3. 备份清单解析和当前文件快照/回滚；
+ *   4. 对外服务方法（export / import / backup / restore）。
+ *
+ * 原则：
+ *   - 导出/导入/备份/恢复都要再次校验 operatorId 的账号状态与角色；
+ *   - 导出文件统一由 makeUniqueExportPath() 命名；
+ *   - 批量导入先把整份文件校验完，全部通过后才写 DataStore；
+ *   - 恢复前先完整校验备份，并保存当前文件，失败时回滚。
+ */
+
 #include "sms/service/ReportService.hpp"
 
 #include "sms/service/AuthService.hpp"
@@ -19,8 +35,10 @@
 namespace sms {
 namespace {
 
+// 文件级常量：backup_manifest.txt 是备份目录的版本和文件清单。
 constexpr const char* backupManifestName = "backup_manifest.txt";
 
+// 六张核心表的文件名（与 DataStore 的读写约定保持一致）。
 const std::vector<std::string>& coreDataFiles() {
     static const std::vector<std::string> files = {
         "users.txt", "students.txt", "teachers.txt", "classes.txt", "courses.txt", "grades.txt",
@@ -28,6 +46,7 @@ const std::vector<std::string>& coreDataFiles() {
     return files;
 }
 
+// 恢复备份时至少必须存在的文件：六张核心表 + 操作日志。
 const std::vector<std::string>& requiredBackupFiles() {
     static const std::vector<std::string> files = {
         "users.txt", "students.txt", "teachers.txt", "classes.txt", "courses.txt", "grades.txt",
@@ -36,6 +55,7 @@ const std::vector<std::string>& requiredBackupFiles() {
     return files;
 }
 
+// 去掉字段两端的空白；文本/导入文件的行尾可能带空格或 CRLF。
 std::string trim(const std::string& text) {
     std::size_t begin = 0;
     while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin]))) ++begin;
@@ -44,6 +64,7 @@ std::string trim(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
+// 按分隔符切分一行，并对每一列做 trim；用于 CSV/TXT 导入和清单解析。
 std::vector<std::string> split(const std::string& line, char delimiter) {
     std::vector<std::string> fields;
     std::size_t start = 0;
@@ -59,20 +80,25 @@ std::vector<std::string> split(const std::string& line, char delimiter) {
     return fields;
 }
 
+// std::filesystem::u8path 在 C++17 下把 UTF-8 字符串转换成路径；
+// 这里的两个函数让导出文件名和错误信息都统一使用 UTF-8。
 std::filesystem::path utf8Path(const std::string& text) {
     return std::filesystem::u8path(text);
 }
 
+// 把路径转换回 UTF-8 字符串，用于日志和错误提示。
 std::string pathToUtf8(const std::filesystem::path& path) {
     return path.u8string();
 }
 
+// 报表中数字统一保留 1 位小数。
 std::string formatNumber(double value) {
     std::ostringstream out;
     out << std::fixed << std::setprecision(1) << value;
     return out.str();
 }
 
+// 用当前本地时间格式化字符串；格式由调用方指定。
 std::string formatNow(const char* format) {
     const std::time_t time = std::time(nullptr);
     std::tm local{};
@@ -86,14 +112,20 @@ std::string formatNow(const char* format) {
     return out.str();
 }
 
+// 报表内的“生成时间”，格式为 YYYY-MM-DD HH:MM:SS。
 std::string currentTimestamp() {
     return formatNow("%Y-%m-%d %H:%M:%S");
 }
 
+// C2 统一命名使用的时间戳，格式为 YYYYMMDD-HHMMSS。
 std::string fileTimestamp() {
     return formatNow("%Y%m%d-%H%M%S");
 }
 
+/*
+ * 清理文件名中的非法字符：路径分隔符、Windows 保留字符和控制字符都替换成下划线；
+ * 空字符串、"."、".." 也替换成 "_"，避免生成非法路径。
+ */
 std::string sanitizeComponent(const std::string& text) {
     std::string result;
     result.reserve(text.size());
@@ -109,17 +141,20 @@ std::string sanitizeComponent(const std::string& text) {
     return result;
 }
 
+// 根据账号 id 获取角色编码，用于写入日志；账号不存在时返回 unknown。
 std::string roleOf(const DataStore& store, const std::string& operatorId) {
     const User* user = store.findUser(operatorId);
     return user ? roleToString(user->role()) : "unknown";
 }
 
+// 服务层权限检查的基础：账号必须存在、启用且未锁定。
 const User* activeUser(const DataStore& store, const std::string& operatorId) {
     const User* user = store.findUser(operatorId);
     if (!user || !user->enabled() || user->locked()) return nullptr;
     return user;
 }
 
+// 以二进制方式写入整个字符串；成功返回 true，失败把原因写入 error。
 bool writeTextFile(const std::filesystem::path& path, const std::string& content, std::string& error) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -134,6 +169,7 @@ bool writeTextFile(const std::filesystem::path& path, const std::string& content
     return true;
 }
 
+// 读取整个文件到字符串；返回 false 时 error 中说明是打开失败还是读取失败。
 bool readBinaryFile(const std::filesystem::path& path, std::string& content, std::string& error) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -150,6 +186,7 @@ bool readBinaryFile(const std::filesystem::path& path, std::string& content, std
     return true;
 }
 
+// 以二进制方式覆盖写入文件；备份恢复时用它复制清单中的每个文件。
 bool writeBinaryFile(const std::filesystem::path& path, const std::string& content, std::string& error) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -164,6 +201,7 @@ bool writeBinaryFile(const std::filesystem::path& path, const std::string& conte
     return true;
 }
 
+// 严格解析成绩：必须整串都是数字、有限值，并且落在 0～100。
 bool parseScore(const std::string& text, double& score) {
     try {
         std::size_t consumed = 0;
@@ -174,6 +212,12 @@ bool parseScore(const std::string& text, double& score) {
     }
 }
 
+/*
+ * C2 导出统一命名：
+ *   <directory>/<type>_<scope>_<timestamp>.txt
+ * 同一秒内已存在同名文件时，在扩展名前追加 _2、_3。
+ * 目录不存在会自动创建；失败时返回空路径并通过 error 返回原因。
+ */
 std::filesystem::path makeUniqueExportPath(const std::filesystem::path& directory,
                                            const std::string& type,
                                            const std::string& scope,
@@ -201,6 +245,7 @@ std::filesystem::path makeUniqueExportPath(const std::filesystem::path& director
     }
 }
 
+// 取某个班级的全部学生（只返回指针，不复制 Student）。
 std::vector<const Student*> classStudents(const DataStore& store, const std::string& classId) {
     std::vector<const Student*> students;
     for (const auto& [id, student] : store.students()) {
@@ -209,12 +254,14 @@ std::vector<const Student*> classStudents(const DataStore& store, const std::str
     return students;
 }
 
+// 取全部课程，按 DataStore 中的 map 顺序（课程 id 升序）返回。
 std::vector<const Course*> allCourses(const DataStore& store) {
     std::vector<const Course*> courses;
     for (const auto& [id, course] : store.courses()) courses.push_back(&course);
     return courses;
 }
 
+// 一条班级统计用的数据：学生指针、已录入成绩的课程分数、总分、平均分。
 struct StudentStat {
     const Student* student = nullptr;
     double total = 0.0;
@@ -222,6 +269,11 @@ struct StudentStat {
     std::map<std::string, double> scores;
 };
 
+/*
+ * 为班级报表预处理每个学生的成绩。
+ * 没有成绩的学生也会保留一条 StudentStat（scores 为空、total/average 为 0），
+ * 这样成绩单仍能显示“未录入”，而排名时会单独排除。
+ */
 std::vector<StudentStat> buildStats(const DataStore& store, const std::string& classId,
                                     const std::vector<const Course*>& courses) {
     std::vector<StudentStat> stats;
@@ -242,10 +294,17 @@ std::vector<StudentStat> buildStats(const DataStore& store, const std::string& c
     return stats;
 }
 
+// 同分判断使用很小的容差，避免浮点累加误差导致同分被分成不同名次。
 bool sameScore(double left, double right) {
     return std::fabs(left - right) < 1e-9;
 }
 
+/*
+ * 计算并列名次：
+ *   - 按成绩降序排列；同分按学号升序排列；
+ *   - 同分同名次（例如 90、90、85 得到 1、1、3）；
+ *   - 返回“学号 -> 名次”的 map。
+ */
 std::map<std::string, int> rankStudents(const std::vector<std::pair<std::string, double>>& values) {
     std::vector<std::pair<std::string, double>> sorted = values;
     std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
@@ -267,6 +326,7 @@ std::map<std::string, int> rankStudents(const std::vector<std::pair<std::string,
     return ranks;
 }
 
+// 生成“班级学生信息”报表：班级信息、班主任和本班学生列表。
 std::string buildStudentInfoReport(const SchoolClass& item, const Teacher* headTeacher,
                                    const std::vector<const Student*>& students) {
     std::ostringstream out;
@@ -287,6 +347,10 @@ std::string buildStudentInfoReport(const SchoolClass& item, const Teacher* headT
     return out.str();
 }
 
+/*
+ * 生成“班级全科成绩单”。
+ * 每个学生一行，未录入的课程显示“未录入”；总分/平均分只统计已录入的课程。
+ */
 std::string buildGradeSheetReport(const SchoolClass& item,
                                   const std::vector<const Course*>& courses,
                                   const std::vector<StudentStat>& stats) {
@@ -311,6 +375,15 @@ std::string buildGradeSheetReport(const SchoolClass& item,
     return out.str();
 }
 
+/*
+ * 生成“班级排名表”。
+ *
+ * 统计口径：
+ *   - 总分/平均分排名只包含至少有一门成绩的学生；
+ *   - 单科排名只包含该科有成绩的学生；
+ *   - 同分同名次，同分按学号排序；
+ *   - 同时输出总分名次和平均分名次，单科分别输出名次。
+ */
 std::string buildRankingReport(const SchoolClass& item,
                                const std::vector<const Course*>& courses,
                                const std::vector<StudentStat>& stats) {
@@ -326,6 +399,7 @@ std::string buildRankingReport(const SchoolClass& item,
     std::vector<StudentStat> ranked;
     for (const auto& stat : stats) {
         names[stat.student->id()] = stat.student->name();
+        // 没有成绩的学生不进入总分/平均分排名。
         if (stat.scores.empty()) continue;
         totalValues.emplace_back(stat.student->id(), stat.total);
         averageValues.emplace_back(stat.student->id(), stat.average);
@@ -359,6 +433,7 @@ std::string buildRankingReport(const SchoolClass& item,
         std::vector<std::pair<std::string, double>> values;
         for (const auto& stat : stats) {
             const auto found = stat.scores.find(course->id);
+            // 只把该科有成绩的学生放入单科排名。
             if (found != stat.scores.end()) values.emplace_back(stat.student->id(), found->second);
         }
         if (values.empty()) {
@@ -380,6 +455,7 @@ std::string buildRankingReport(const SchoolClass& item,
     return out.str();
 }
 
+// 生成“班级统计报表”：每门课程的平均分、最高/最低分、及格/不及格人数和及格率。
 std::string buildStatsReport(const SchoolClass& item,
                              const std::vector<const Course*>& courses,
                              const std::vector<StudentStat>& stats) {
@@ -428,6 +504,7 @@ std::string buildStatsReport(const SchoolClass& item,
     return out.str();
 }
 
+// 把多个导出文件路径用中文分号连接，写入日志详情。
 std::string joinPaths(const std::vector<std::filesystem::path>& paths) {
     std::ostringstream out;
     for (std::size_t i = 0; i < paths.size(); ++i) {
@@ -437,17 +514,26 @@ std::string joinPaths(const std::vector<std::filesystem::path>& paths) {
     return out.str();
 }
 
+// 备份清单的解析结果：版本、创建时间和文件列表。
 struct BackupManifest {
     std::string version;
     std::string created;
     std::vector<std::string> files;
 };
 
+// 备份清单中的文件名必须是纯文件名，不能带路径分隔符，避免恢复时越出备份目录。
 bool isPlainFileName(const std::string& name) {
     if (name.empty() || name == "." || name == "..") return false;
     return name.find_first_of("/\\") == std::string::npos;
 }
 
+/*
+ * 读取 backup_manifest.txt：
+ *   version=1           清单版本，目前只接受 1；
+ *   created=...         备份时间；
+ *   file=<name>         备份文件列表，一项一行。
+ * 缺少版本号、版本不支持、文件列表为空或缺少清单文件都会返回失败。
+ */
 bool readBackupManifest(const std::filesystem::path& backupDir, BackupManifest& manifest,
                         std::string& error) {
     std::ifstream in(backupDir / backupManifestName);
@@ -483,11 +569,17 @@ bool readBackupManifest(const std::filesystem::path& backupDir, BackupManifest& 
     return true;
 }
 
+// 恢复前的内存快照：记录文件原来是否存在以及原内容。
 struct SavedFile {
     bool existed = false;
     std::string content;
 };
 
+/*
+ * 回滚辅助：把快照中的文件写回数据目录。
+ * 原来存在的文件恢复内容；原来不存在的文件则删除。
+ * 该函数只在 restoreData() 失败时调用。
+ */
 bool restoreCurrentFiles(const std::filesystem::path& dataDir,
                          const std::map<std::string, SavedFile>& saved, std::string& error) {
     for (const auto& [name, file] : saved) {
@@ -504,9 +596,15 @@ bool restoreCurrentFiles(const std::filesystem::path& dataDir,
 
 } // namespace
 
+// 注入数据仓库、日志服务和当前数据目录。
 ReportService::ReportService(DataStore& store, LogService& log, std::filesystem::path dataDir)
     : store_(store), log_(log), dataDir_(std::move(dataDir)) {}
 
+/*
+ * 导出学生个人成绩单。
+ * 先做权限和课程校验，再汇总成绩、生成文本、写文件并记录“导出学生成绩单”日志。
+ * courseId 为空导出全部课程；否则只保留该课程明细，汇总仍按全部已录入课程计算。
+ */
 bool ReportService::exportStudentReport(const std::string& studentId, const std::string& courseId,
                                         const std::filesystem::path& outputDir,
                                         const std::string& operatorId,
@@ -521,6 +619,7 @@ bool ReportService::exportStudentReport(const std::string& studentId, const std:
         error = "操作者无效或无权导出学生成绩单";
         return false;
     }
+    // 角色权限：管理员任意；学生本人；教师只限自己管理的班级。
     bool allowed = actor->role() == Role::Admin;
     if (actor->role() == Role::Student) {
         allowed = operatorId == studentId;
@@ -543,6 +642,7 @@ bool ReportService::exportStudentReport(const std::string& studentId, const std:
 
     AuthService auth(store_, log_);
     StudentService studentService(store_, auth);
+    // 先取全量汇总；如果指定了课程，只过滤明细，总分/平均分/绩点仍按全量计算。
     const GradeSummary summary = studentService.grades(studentId);
 
     std::vector<GradeLine> lines;
@@ -559,6 +659,7 @@ bool ReportService::exportStudentReport(const std::string& studentId, const std:
     }
 
     const SchoolClass* schoolClass = store_.findClass(student->classId());
+    // 目录分类和 C2 命名：students/学生成绩单_学号_范围_时间.txt。
     const std::filesystem::path directory = outputDir / utf8Path("students");
     const std::string scope = sanitizeComponent(studentId) + "_"
                               + (courseId.empty() ? std::string("全部") : sanitizeComponent(courseId));
@@ -596,12 +697,18 @@ bool ReportService::exportStudentReport(const std::string& studentId, const std:
 
     if (!writeTextFile(file, out.str(), error)) return false;
     writtenFile = file;
+    // 只有成功写入后才记录日志，并把实际导出范围写入详情。
     log_.log(operatorId, roleOf(store_, operatorId), "导出学生成绩单",
              "学生 " + studentId + "，范围 " + (courseId.empty() ? "全部" : courseId)
                  + "，文件 " + pathToUtf8(file));
     return true;
 }
 
+/*
+ * 导出班级四类报表。
+ * 四类内容先在内存中生成，再逐个写入同一个 classes/<班级>/ 目录；
+ * 任意文件写入失败都会删除本次已经写出的文件，避免留下不完整的一套报表。
+ */
 bool ReportService::exportClassReports(const std::string& classId,
                                        const std::filesystem::path& outputDir,
                                        const std::string& operatorId,
@@ -630,6 +737,7 @@ bool ReportService::exportClassReports(const std::string& classId,
         return false;
     }
     const Teacher* headTeacher = store_.findTeacher(item->headTeacherId);
+    // 先准备班级学生、全部课程和按学生汇总的成绩，四份报表共享同一份数据。
     const std::vector<const Student*> students = classStudents(store_, classId);
     const std::vector<const Course*> courses = allCourses(store_);
     const std::vector<StudentStat> stats = buildStats(store_, classId, courses);
@@ -644,6 +752,7 @@ bool ReportService::exportClassReports(const std::string& classId,
         {"班级统计报表", buildStatsReport(*item, courses, stats)},
     };
 
+    // 只清理本次已经成功写出的文件，不删目录中其它已有报表。
     auto cleanup = [&writtenFiles]() {
         std::error_code ec;
         for (const auto& path : writtenFiles) std::filesystem::remove(path, ec);
@@ -668,6 +777,10 @@ bool ReportService::exportClassReports(const std::string& classId,
     return true;
 }
 
+/*
+ * 导出操作日志。
+ * 仅管理员可调用；LogService::search 返回新记录在前，这里反转成时间正序后写文件。
+ */
 bool ReportService::exportLogs(const std::filesystem::path& outputDir, const LogFilter& filter,
                                const std::string& operatorId,
                                std::filesystem::path& writtenFile, std::string& error) {
@@ -677,6 +790,7 @@ bool ReportService::exportLogs(const std::filesystem::path& outputDir, const Log
         return false;
     }
     std::vector<LogEntry> entries = log_.search(filter);
+    // 日志文件按时间正序导出，便于从头阅读；筛选条件仍由 filter 决定。
     std::reverse(entries.begin(), entries.end());
 
     const bool filtered = !filter.userId.empty() || !filter.role.empty() || !filter.action.empty()
@@ -711,6 +825,15 @@ bool ReportService::exportLogs(const std::filesystem::path& outputDir, const Log
     return true;
 }
 
+/*
+ * 批量导入成绩。
+ *
+ * 采用“先校验整份文件、全部通过后再写入”的策略：
+ *   - 忽略空行、# 注释行，并兼容 UTF-8 BOM 和可选表头 studentId|courseId|score；
+ *   - 逐行校验字段数、学生、班级范围、课程、成绩范围和文件内重复；
+ *   - 中途任何一行出错都会立即返回，不修改已有成绩；
+ *   - 全部通过后先保存旧成绩快照，写入失败则恢复快照。
+ */
 bool ReportService::importGrades(const std::filesystem::path& inputPath,
                                  const std::string& classFilter,
                                  const std::string& operatorId,
@@ -721,6 +844,7 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
         error = "操作者无效或无权批量导入成绩";
         return false;
     }
+    // 教师导入时必须同时提供自己管理的班级；管理员可以留空（全部）或指定班级。
     if (actor->role() == Role::Teacher) {
         const Teacher* teacher = store_.findTeacher(operatorId);
         if (!teacher || classFilter.empty() || teacher->managedClassId() != classFilter) {
@@ -747,6 +871,7 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
         std::string courseId;
         double score;
     };
+    // 待写入清单；只有整个文件都校验通过后，才会把 updates 写入 DataStore。
     std::vector<Update> updates;
     std::set<std::pair<std::string, std::string>> seen;
     const std::string fileLabel = pathToUtf8(inputPath);
@@ -766,6 +891,7 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
         const std::string cleaned = trim(line);
         if (cleaned.empty() || cleaned[0] == '#') continue;
         const auto fields = split(cleaned, '|');
+        // 允许第一行是模板表头；不是表头时按普通数据行继续校验。
         if (firstDataLine) {
             firstDataLine = false;
             if (fields.size() == 3 && fields[0] == "studentId" && fields[1] == "courseId"
@@ -801,6 +927,7 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
             return false;
         }
         const auto key = std::make_pair(fields[0], fields[1]);
+        // 同一文件内重复的“学生+课程”直接拒绝，避免一条成绩被覆盖两次。
         if (!seen.insert(key).second) {
             error = where + "学生 " + fields[0] + " 的课程 " + fields[1] + " 在文件中重复";
             return false;
@@ -813,6 +940,7 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
         return false;
     }
 
+    // 写入前保存旧成绩；store_.save 失败时恢复，避免只改到内存/部分文件。
     const std::vector<GradeRecord> oldGrades = store_.grades();
     for (const auto& update : updates) {
         if (GradeRecord* grade = store_.findGrade(update.studentId, update.courseId)) {
@@ -835,6 +963,11 @@ bool ReportService::importGrades(const std::filesystem::path& inputPath,
     return true;
 }
 
+/*
+ * 备份当前 dataDir_ 到 targetDir。
+ * 只允许管理员；备份前先校验当前数据。备份文件直接复制到目标目录，
+ * 随后生成 backup_manifest.txt，restoreData() 依此判断版本和文件清单。
+ */
 bool ReportService::backupData(const std::string& operatorId,
                                const std::filesystem::path& targetDir, std::string& error) {
     const User* actor = activeUser(store_, operatorId);
@@ -864,6 +997,7 @@ bool ReportService::backupData(const std::string& operatorId,
         return false;
     }
 
+    // 直接复制数据目录下的所有普通文件；跳过旧的备份清单和子目录。
     std::set<std::string> fileNames;
     std::filesystem::directory_iterator iterator(dataDir_, ec);
     if (ec) {
@@ -884,10 +1018,12 @@ bool ReportService::backupData(const std::string& operatorId,
     }
 
     if (!fileNames.count("logs.txt")) {
+        // 即使当前没有操作日志，也生成一个空的 logs.txt，保证恢复必需文件齐全。
         if (!writeBinaryFile(targetDir / "logs.txt", std::string(), error)) return false;
         fileNames.insert("logs.txt");
     }
 
+    // 清单只记录本次实际复制的文件；version 固定为 1。
     std::ostringstream manifest;
     manifest << "version=1\n";
     manifest << "created=" << currentTimestamp() << "\n";
@@ -899,6 +1035,17 @@ bool ReportService::backupData(const std::string& operatorId,
     return true;
 }
 
+/*
+ * 从 backupDir 恢复数据。
+ *
+ * 恢复流程：
+ *   1. 管理员权限、目录存在性和目录不相同检查；
+ *   2. 读取并校验备份清单、必需文件和各文件是否存在；
+ *   3. 用临时 DataStore 加载备份，先完成 C3 数据校验；
+ *   4. 把当前 dataDir_ 中对应的文件读入内存作为快照；
+ *   5. 用备份内容覆盖文件，再重新 load() 验证；
+ *   6. 任何一步失败都调用 rollback() 写回快照。
+ */
 bool ReportService::restoreData(const std::string& operatorId,
                                 const std::filesystem::path& backupDir, std::string& error) {
     const User* actor = activeUser(store_, operatorId);
@@ -922,6 +1069,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         return false;
     }
 
+    // 清单和必需文件校验放在真正覆盖当前文件之前。
     BackupManifest manifest;
     if (!readBackupManifest(backupDir, manifest, error)) return false;
     for (const auto& name : manifest.files) {
@@ -945,6 +1093,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         }
     }
 
+    // 先构造临时 DataStore，只做加载和校验，不修改当前数据。
     DataStore backupStore(backupDir);
     std::string backupLoadError;
     if (!backupStore.load(backupLoadError)) {
@@ -952,6 +1101,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         return false;
     }
 
+    // 保存清单中每个文件当前是否存在及其内容，供失败回滚使用。
     std::map<std::string, SavedFile> saved;
     for (const auto& name : manifest.files) {
         const std::filesystem::path current = dataDir_ / utf8Path(name);
@@ -967,6 +1117,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         saved[name] = std::move(file);
     }
 
+    // rollback lambda：恢复当前文件快照，并尝试重新加载 DataStore。
     auto rollback = [&]() {
         std::string rollbackError;
         if (!restoreCurrentFiles(dataDir_, saved, rollbackError)) {
@@ -977,6 +1128,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         if (!reloadError.empty()) error += "；回滚后重新加载失败：" + reloadError;
     };
 
+    // 逐个覆盖当前数据文件；任一文件读写失败都立即回滚。
     for (const auto& name : manifest.files) {
         std::string content;
         std::string fileError;
@@ -992,6 +1144,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         }
     }
 
+    // 文件复制完成后再走一次完整加载，检查引用关系和字段是否仍然有效。
     std::string loadError;
     if (!store_.load(loadError)) {
         error = "恢复后加载数据失败：" + loadError;
@@ -999,6 +1152,7 @@ bool ReportService::restoreData(const std::string& operatorId,
         return false;
     }
 
+    // 恢复成功后才写“恢复数据”日志；此时内存中已经是恢复后的数据。
     log_.log(operatorId, roleOf(store_, operatorId), "恢复数据",
              "从 " + pathToUtf8(backupDir) + " 恢复");
     return true;
